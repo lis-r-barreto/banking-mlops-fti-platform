@@ -188,10 +188,6 @@ def parse_conventional_commit(message: str) -> ConventionalCommit:
     header = lines[0]
     if not header.isascii():
         raise ValueError(f"Commit header must use ASCII English characters only: {header!r}")
-    if len(header) > MAX_HEADER_LENGTH:
-        raise ValueError(
-            f"Commit header exceeds {MAX_HEADER_LENGTH} characters ({len(header)}): {header!r}"
-        )
 
     match = COMMIT_HEADER_RE.fullmatch(header)
     if not match:

@@ -123,13 +123,28 @@ def test_parse_conventional_commit_detects_breaking_footer_without_bang() -> Non
         "feat: trailing period.",
         "feat(): empty scope",
         "feat(bad scope): spaces in scope",
-        f"feat: {'a' * 70}",
         "feat: missing blank line\nbody starts immediately",
     ],
 )
 def test_parse_conventional_commit_rejects_non_conforming_messages(bad_message: str) -> None:
     with pytest.raises(ValueError):
         parse_conventional_commit(bad_message)
+
+
+def test_parse_conventional_commit_accepts_headers_longer_than_72_chars() -> None:
+    long_msg = (
+        "fix(gitflow): derive released baseline from main history and prune merged release branches"
+    )
+    parsed = parse_conventional_commit(long_msg)
+    assert parsed.commit_type == "fix"
+    assert parsed.scope == "gitflow"
+
+    plan = plan_feature_to_develop_pr(
+        feature_branch="feature/01-causal-feature-pipeline",
+        commit_messages=[long_msg],
+        open_prs=[],
+    )
+    assert len(plan.title) <= 72
 
 
 def test_validate_commit_messages_skips_git_merge_commits_when_enabled() -> None:
