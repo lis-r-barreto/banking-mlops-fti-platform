@@ -55,9 +55,11 @@ services:
       MODEL_ARTIFACT_DIR: /app/artifacts/models
       TRAINING_EXECUTOR: local_docker
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
       MLFLOW_EXPERIMENT_NAME: banking_fti
       MLFLOW_ENVIRONMENT: local
       MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
       GIT_SHA: ${GIT_SHA:-unknown}
       DVC_LOCK_HASH: ${DVC_LOCK_HASH:-untracked}
     volumes:
@@ -92,9 +94,11 @@ services:
       <<: *feast-env
       MODEL_ARTIFACT_DIR: /app/artifacts/models
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
       MLFLOW_EXPERIMENT_NAME: banking_fti
       MLFLOW_ENVIRONMENT: local
       MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
     ports:
       - "8888:8888"
     volumes:

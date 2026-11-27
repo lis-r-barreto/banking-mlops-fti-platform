@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -138,6 +139,8 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
     assert "model_artifacts:/app/artifacts/models" in services["train"]["volumes"]
     assert services["train"]["environment"]["MODEL_ARTIFACT_DIR"] == "/app/artifacts/models"
     assert services["train"]["environment"]["MLFLOW_TRACKING_URI"] == "http://mlflow:5000"
+    assert services["train"]["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
+    assert services["train"]["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
     assert (
         services["notebook"]["depends_on"]["feature"]["condition"]
         == "service_completed_successfully"
@@ -147,6 +150,8 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
     )
     assert services["notebook"]["depends_on"]["mlflow"]["condition"] == "service_healthy"
     assert services["notebook"]["environment"]["MLFLOW_TRACKING_URI"] == "http://mlflow:5000"
+    assert services["notebook"]["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
+    assert services["notebook"]["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
     assert "8888:8888" in services["notebook"]["ports"]
     notebook_volumes = services["notebook"]["volumes"]
     assert "./notebooks:/app/notebooks" in notebook_volumes
@@ -307,6 +312,7 @@ def test_stage1_validation_notebook_executes_end_to_end_offline(
 def test_stage1_training_notebook_executes_end_to_end_offline(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     pytest.importorskip("lightgbm")
     old_notebook_path = _REPO_ROOT / "notebooks" / "02_stage1_credit_risk_training.ipynb"
@@ -336,6 +342,10 @@ def test_stage1_training_notebook_executes_end_to_end_offline(
     for cell in code_cells:
         source = "".join(cell["source"])
         exec(compile(source, str(notebook_path), "exec"), namespace)
+
+    stdout = capsys.readouterr().out
+    assert "http://mlflow:5000" not in stdout
+    assert os.environ.get("MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT") == "true"
 
     sandbox_result = namespace["sandbox_result"]
     assert sandbox_result.gate_passed is True  # type: ignore[attr-defined]

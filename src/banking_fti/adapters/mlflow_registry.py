@@ -44,11 +44,20 @@ class MlflowModelRegistry:
         registry_uri: str | None = None,
         artifact_location: str | None = None,
         artifact_cache_dir: str | Path | None = None,
+        ui_url: str | None = None,
     ) -> None:
         self.tracking_uri = tracking_uri
         self.experiment_name = experiment_name
         self.environment = environment
         self.registry_uri = registry_uri
+        raw_ui = ui_url if ui_url is not None else os.environ.get("MLFLOW_UI_URL", "")
+        stripped_ui = raw_ui.strip().rstrip("/")
+        if stripped_ui:
+            self.ui_url: str | None = stripped_ui
+        elif tracking_uri.startswith(("http://", "https://")):
+            self.ui_url = tracking_uri.rstrip("/")
+        else:
+            self.ui_url = None
 
         resolved_artifact_location: str | None
         if tracking_uri.startswith("sqlite:///"):
@@ -80,6 +89,7 @@ class MlflowModelRegistry:
         tracking_uri: str | None = None,
         experiment_name: str | None = None,
         environment: str | None = None,
+        ui_url: str | None = None,
     ) -> MlflowModelRegistry:
         """Construct an ``MlflowModelRegistry`` from environment variables."""
         resolved_uri = (
@@ -103,12 +113,14 @@ class MlflowModelRegistry:
         ).strip() or default_exp
         registry_uri = os.environ.get("MLFLOW_REGISTRY_URI") or None
         cache_dir = os.environ.get("MLFLOW_ARTIFACT_CACHE_DIR") or None
+        resolved_ui = ui_url if ui_url is not None else (os.environ.get("MLFLOW_UI_URL") or None)
         return cls(
             tracking_uri=resolved_uri,
             experiment_name=resolved_exp,
             environment=resolved_env,
             registry_uri=registry_uri,
             artifact_cache_dir=cache_dir,
+            ui_url=resolved_ui,
         )
 
     def register_challenger(self, model: RegisteredModel) -> RegisteredModel:
@@ -299,6 +311,21 @@ class MlflowModelRegistry:
             "preprocessor": Path(model.preprocessor_path).name,
         }
         return self._download_bundle(run_id, tags, target, fallback_names=fallbacks)
+
+    def run_ui_url(self, run_id: str) -> str | None:
+        """Return a host-accessible MLflow UI URL for ``run_id``, or ``None``."""
+        if self.ui_url is None or not run_id:
+            return None
+        run = self._client.get_run(run_id)
+        return f"{self.ui_url}/#/experiments/{run.info.experiment_id}/runs/{run_id}"
+
+    def model_ui_url(self, model_name: str, version: int | None = None) -> str | None:
+        """Return a host-accessible MLflow UI URL for ``model_name`` (and optional version)."""
+        if self.ui_url is None:
+            return None
+        if version is not None:
+            return f"{self.ui_url}/#/models/{model_name}/versions/{version}"
+        return f"{self.ui_url}/#/models/{model_name}"
 
     def _ensure_experiment(self) -> str:
         exp = self._client.get_experiment_by_name(self.experiment_name)

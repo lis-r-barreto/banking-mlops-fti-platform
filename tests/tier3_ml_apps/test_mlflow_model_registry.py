@@ -270,9 +270,34 @@ def test_mlflow_registry_from_env_configuration(
 
     monkeypatch.setenv("MLFLOW_ENVIRONMENT", "prd")
     monkeypatch.setenv("MLFLOW_EXPERIMENT_NAME", "custom_prd_exp")
+    monkeypatch.setenv("MLFLOW_UI_URL", "http://localhost:5000/")
     prd_reg = MlflowModelRegistry.from_env()
     assert prd_reg.environment == "prd"
     assert prd_reg.experiment_name == "custom_prd_exp"
+    assert prd_reg.ui_url == "http://localhost:5000"
+
+
+def test_mlflow_registry_formats_run_and_model_ui_urls(tmp_path: Path) -> None:
+    tracking_uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    no_ui = MlflowModelRegistry(tracking_uri=tracking_uri)
+    cand = _candidate(tmp_path / "art_ui", tag="ui")
+    reg_no_ui = no_ui.register_challenger(cand)
+    assert no_ui.run_ui_url(reg_no_ui.run_id) is None
+    assert no_ui.model_ui_url("credit_risk_batch", reg_no_ui.version) is None
+
+    with_ui = MlflowModelRegistry(tracking_uri=tracking_uri, ui_url="http://localhost:5000/")
+    run_url = with_ui.run_ui_url(reg_no_ui.run_id)
+    assert run_url is not None
+    assert run_url.startswith("http://localhost:5000/#/experiments/")
+    assert run_url.endswith(f"/runs/{reg_no_ui.run_id}")
+    assert (
+        with_ui.model_ui_url("credit_risk_batch", reg_no_ui.version)
+        == f"http://localhost:5000/#/models/credit_risk_batch/versions/{reg_no_ui.version}"
+    )
+    assert (
+        with_ui.model_ui_url("credit_risk_batch")
+        == "http://localhost:5000/#/models/credit_risk_batch"
+    )
 
 
 def test_training_pipeline_end_to_end_with_mlflow_registry_round_trip(tmp_path: Path) -> None:
