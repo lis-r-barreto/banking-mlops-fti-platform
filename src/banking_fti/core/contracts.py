@@ -16,6 +16,17 @@ ColumnDType = Literal["int64", "float64", "string"]
 
 EVENT_TIMESTAMP_COL = "event_timestamp"
 HOME_OWNERSHIP_VALUES: tuple[str, ...] = ("RENT", "MORTGAGE", "OWN", "OTHER")
+RISK_BAND_VALUES: tuple[str, ...] = ("low", "medium", "high")
+BATCH_CREDIT_RISK_OUTPUT_COLUMNS: tuple[str, ...] = (
+    "application_id",
+    "customer_id",
+    "default_probability",
+    "predicted_default",
+    "risk_band",
+    "model_version",
+    "feature_view_version",
+    "scored_at",
+)
 RAW_CARD_EVENTS_COLUMNS: tuple[str, ...] = (
     "event_id",
     "cc_num",

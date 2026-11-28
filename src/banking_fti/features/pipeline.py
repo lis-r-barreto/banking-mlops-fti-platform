@@ -371,6 +371,30 @@ class Stage1IngestionSummary:
         }
 
 
+_VALID_DATA_SOURCES: tuple[str, ...] = ("auto", "csv", "simulator")
+
+
+class _Stage1ArgParser(argparse.ArgumentParser):
+    """ArgumentParser resolving FEATURE_DATA_SOURCE strictly when --data-source is omitted."""
+
+    def parse_args(  # type: ignore[override]
+        self,
+        args: Sequence[str] | None = None,
+        namespace: argparse.Namespace | None = None,
+    ) -> argparse.Namespace:
+        parsed = super().parse_args(args=args, namespace=namespace)
+        if parsed.data_source is None:
+            env_source = os.environ.get("FEATURE_DATA_SOURCE")
+            resolved = "auto" if env_source is None or env_source == "" else env_source
+            if resolved not in _VALID_DATA_SOURCES:
+                self.error(
+                    f"argument --data-source: invalid FEATURE_DATA_SOURCE value: {resolved!r} "
+                    f"(choose from {', '.join(_VALID_DATA_SOURCES)})"
+                )
+            parsed.data_source = resolved
+        return parsed
+
+
 def run_stage1_ingestion(
     *,
     repo_path: str | Path,
@@ -384,6 +408,10 @@ def run_stage1_ingestion(
     simulate_drift: bool = False,
 ) -> Stage1IngestionSummary:
     """Run deterministic Stage 1 backfill and incremental batches into FeastFeatureStore."""
+    if data_source not in _VALID_DATA_SOURCES:
+        raise ValueError(
+            f"Invalid data_source {data_source!r}; expected one of {_VALID_DATA_SOURCES}."
+        )
     if incremental_batches < 0:
         raise ValueError("incremental_batches must be >= 0.")
 
@@ -477,7 +505,7 @@ def run_stage1_ingestion(
 
 
 def _build_arg_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+    parser = _Stage1ArgParser(
         description="Run Stage 1 Feature Pipeline ingestion into Feast Offline Parquet."
     )
     parser.add_argument(
@@ -492,8 +520,8 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--data-source",
-        choices=("auto", "csv", "simulator"),
-        default="auto",
+        choices=_VALID_DATA_SOURCES,
+        default=None,
         help="Backfill source: tutorial CSVs, synthetic simulator, or auto-detect.",
     )
     parser.add_argument(

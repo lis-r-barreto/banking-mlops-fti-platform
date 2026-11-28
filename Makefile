@@ -1,4 +1,4 @@
-.PHONY: install lint format-check typecheck test check fetch-data up down notebook feast-ui train
+.PHONY: install lint format-check typecheck test check fetch-data up down notebook feast-ui train serve-batch mlflow
 
 install:
 	uv sync --extra feature --extra train --extra dev
@@ -34,3 +34,9 @@ feast-ui:
 
 train:
 	docker compose up --build train
+
+serve-batch:
+	docker compose up --build serve-batch
+
+mlflow:
+	docker compose up --build mlflow

@@ -139,3 +139,26 @@ def test_simulator_rejects_naive_timestamps() -> None:
 
     with pytest.raises(ValueError, match="timezone-aware"):
         sim.generate_incremental_batch(start_time=naive)
+
+
+def test_simulator_default_calibration_has_balanced_labels_and_cohort_coverage() -> None:
+    config = SimulatorConfig()
+    assert config.avg_applications_per_day == pytest.approx(16.0)
+
+    sim = BankingEventSimulator(config)
+    backfill = sim.generate_backfill()
+    validate_raw_batch(backfill)
+
+    ownership_counts = backfill.customer_profiles["home_ownership"].value_counts()
+    assert set(ownership_counts.index) == set(HOME_OWNERSHIP_VALUES)
+    assert int(ownership_counts["OWN"]) >= 12
+    assert int(ownership_counts["OTHER"]) >= 6
+
+    apps = backfill.credit_applications
+    assert set(apps["default_label"].unique()) == {0, 1}
+    default_rate = float(apps["default_label"].mean())
+    assert 0.25 <= default_rate <= 0.65
+
+    mean_dti_default = float(apps.loc[apps["default_label"] == 1, "dti_ratio"].mean())
+    mean_dti_non_default = float(apps.loc[apps["default_label"] == 0, "dti_ratio"].mean())
+    assert mean_dti_default > mean_dti_non_default + 0.05

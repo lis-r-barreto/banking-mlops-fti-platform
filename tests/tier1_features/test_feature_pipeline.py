@@ -4,13 +4,21 @@ from __future__ import annotations
 
 import json
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
 
 import pytest
 
 from banking_fti.adapters.in_memory import InMemoryFeatureStore
 from banking_fti.core.contracts import FEATURE_GROUP_CONTRACTS, RawBankingBatch
 from banking_fti.core.validation import SchemaValidationError
-from banking_fti.features.pipeline import FeaturePipeline, FeaturePipelineEvent
+from banking_fti.features.pipeline import (
+    FeaturePipeline,
+    FeaturePipelineEvent,
+    _build_arg_parser,
+    main,
+    run_stage1_ingestion,
+)
 from banking_fti.features.simulator import BankingEventSimulator, SimulatorConfig
 
 
@@ -123,3 +131,161 @@ def test_feature_pipeline_emits_drift_event_on_simulate_drift_and_stays_quiet_on
     drift_event = drifted_result.events[1]
     assert "credit_applications.dti_ratio" in drift_event.drifted_features
     assert len(emitted) == 4
+
+
+def test_feature_pipeline_cli_data_source_defaults_to_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("FEATURE_DATA_SOURCE", raising=False)
+    assert _build_arg_parser().parse_args([]).data_source == "auto"
+
+    monkeypatch.setenv("FEATURE_DATA_SOURCE", "simulator")
+    assert _build_arg_parser().parse_args([]).data_source == "simulator"
+    assert _build_arg_parser().parse_args(["--data-source", "csv"]).data_source == "csv"
+
+    monkeypatch.setenv("FEATURE_DATA_SOURCE", "csv")
+    assert _build_arg_parser().parse_args([]).data_source == "csv"
+    assert _build_arg_parser().parse_args(["--data-source", "simulator"]).data_source == "simulator"
+
+    recorded: dict[str, object] = {}
+
+    def _fake_ingestion(**kwargs: object) -> object:
+        recorded.update(kwargs)
+
+        class _DummySummary:
+            def to_dict(self) -> dict[str, object]:
+                return {"data_source": kwargs["data_source"]}
+
+        return _DummySummary()
+
+    monkeypatch.setenv("FEATURE_DATA_SOURCE", "simulator")
+    monkeypatch.setattr("banking_fti.features.pipeline.run_stage1_ingestion", _fake_ingestion)
+    exit_code = main(["--repo-path", "feature_repo"])
+    assert exit_code == 0
+    assert recorded["data_source"] == "simulator"
+
+
+def test_stage1_simulator_ingestion_to_training_promotes_and_detects_drift(
+    tmp_path: Path,
+) -> None:
+    pytest.importorskip("lightgbm")
+    from banking_fti.training.pipeline import run_stage1_training
+
+    repo_path = Path(__file__).resolve().parents[2] / "feature_repo"
+
+    nominal_data_dir = tmp_path / "feast_nominal"
+    nominal_ingestion = run_stage1_ingestion(
+        repo_path=repo_path,
+        data_dir=nominal_data_dir,
+        data_source="simulator",
+        simulate_drift=False,
+    )
+    assert nominal_ingestion.data_source == "simulator"
+    assert nominal_ingestion.drift_detected is False
+
+    training_result = run_stage1_training(
+        repo_path=repo_path,
+        data_dir=nominal_data_dir,
+        artifact_dir=tmp_path / "artifacts",
+    )
+    assert training_result.gate_passed is True
+    assert training_result.promoted is True
+    assert training_result.parity_pass is True
+    assert training_result.onnx_max_abs_diff is not None
+    assert training_result.onnx_max_abs_diff < 1e-5
+    assert training_result.fairness_passed is True
+
+    drift_data_dir = tmp_path / "feast_drift"
+    drift_ingestion = run_stage1_ingestion(
+        repo_path=repo_path,
+        data_dir=drift_data_dir,
+        data_source="simulator",
+        simulate_drift=True,
+    )
+    assert drift_ingestion.data_source == "simulator"
+    assert drift_ingestion.drift_detected is True
+
+
+def test_feature_pipeline_cli_empty_env_var_falls_back_to_auto(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEATURE_DATA_SOURCE", "")
+    assert _build_arg_parser().parse_args([]).data_source == "auto"
+
+    recorded: dict[str, object] = {}
+
+    def _fake_ingestion(**kwargs: object) -> object:
+        recorded.update(kwargs)
+
+        class _DummySummary:
+            def to_dict(self) -> dict[str, object]:
+                return {"data_source": kwargs["data_source"]}
+
+        return _DummySummary()
+
+    monkeypatch.setattr("banking_fti.features.pipeline.run_stage1_ingestion", _fake_ingestion)
+    exit_code = main(["--repo-path", "feature_repo"])
+    assert exit_code == 0
+    assert recorded["data_source"] == "auto"
+
+
+@pytest.mark.parametrize("bad_source", ["invalid_source", "SIMULATOR", " simulator "])
+def test_feature_pipeline_cli_invalid_env_var_fails_fast(
+    monkeypatch: pytest.MonkeyPatch,
+    bad_source: str,
+) -> None:
+    monkeypatch.setenv("FEATURE_DATA_SOURCE", bad_source)
+
+    with pytest.raises(SystemExit) as parse_exc:
+        _build_arg_parser().parse_args([])
+    assert parse_exc.value.code == 2
+
+    def _fail_if_called(**kwargs: object) -> object:
+        raise AssertionError(f"run_stage1_ingestion should not be called: {kwargs}")
+
+    monkeypatch.setattr("banking_fti.features.pipeline.run_stage1_ingestion", _fail_if_called)
+    with pytest.raises(SystemExit) as main_exc:
+        main(["--repo-path", "feature_repo"])
+    assert main_exc.value.code == 2
+
+
+def test_feature_pipeline_cli_explicit_data_source_overrides_invalid_env_var(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("FEATURE_DATA_SOURCE", "bogus")
+    assert _build_arg_parser().parse_args(["--data-source", "simulator"]).data_source == "simulator"
+
+    recorded: dict[str, object] = {}
+
+    def _fake_ingestion(**kwargs: object) -> object:
+        recorded.update(kwargs)
+
+        class _DummySummary:
+            def to_dict(self) -> dict[str, object]:
+                return {"data_source": kwargs["data_source"]}
+
+        return _DummySummary()
+
+    monkeypatch.setattr("banking_fti.features.pipeline.run_stage1_ingestion", _fake_ingestion)
+    exit_code = main(["--repo-path", "feature_repo", "--data-source", "simulator"])
+    assert exit_code == 0
+    assert recorded["data_source"] == "simulator"
+
+
+def test_run_stage1_ingestion_rejects_invalid_data_source_before_io(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    def _fail_if_called(*args: object, **kwargs: object) -> object:
+        raise AssertionError("Should fail fast before touching Feast or simulator")
+
+    monkeypatch.setattr("banking_fti.adapters.feast_store.FeastFeatureStore", _fail_if_called)
+    monkeypatch.setattr("banking_fti.features.simulator.BankingEventSimulator", _fail_if_called)
+
+    invalid_source: Any = "invalid"
+    with pytest.raises(ValueError, match="data_source"):
+        run_stage1_ingestion(
+            repo_path=tmp_path / "feature_repo",
+            data_dir=tmp_path / "feast_data",
+            data_source=invalid_source,
+        )

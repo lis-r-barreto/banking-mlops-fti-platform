@@ -9,8 +9,8 @@ import numpy as np
 import pandas as pd
 from sklearn.metrics import brier_score_loss, recall_score, roc_auc_score
 
+from banking_fti.core.preprocessor import DEFAULT_EXCLUDED_COLUMNS
 from banking_fti.ports.model_registry import RegisteredModel
-from banking_fti.training.preprocessor import DEFAULT_EXCLUDED_COLUMNS
 
 _STD_FLOOR = 1e-6
 
