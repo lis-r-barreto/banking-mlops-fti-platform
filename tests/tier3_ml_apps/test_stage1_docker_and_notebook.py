@@ -68,13 +68,10 @@ def test_feature_pipeline_cli_runs_backfill_and_incremental_drift_into_feast(
     assert (data_dir / "registry.db").exists()
 
 
-def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> None:
+def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
     required_files = [
         _REPO_ROOT / ".dockerignore",
-        _REPO_ROOT / "docker" / "Dockerfile.feast",
         _REPO_ROOT / "docker" / "Dockerfile.feature",
-        _REPO_ROOT / "docker" / "Dockerfile.mlflow",
-        _REPO_ROOT / "docker" / "Dockerfile.notebook",
         _REPO_ROOT / "docker" / "Dockerfile.serve",
         _REPO_ROOT / "docker" / "Dockerfile.train",
         _REPO_ROOT / "docker-compose.yml",
@@ -82,21 +79,21 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
     for path in required_files:
         assert path.exists(), f"Missing required container file: {path}"
 
-    for dockerfile_name in ("Dockerfile.feast", "Dockerfile.feature"):
-        content = (_REPO_ROOT / "docker" / dockerfile_name).read_text(encoding="utf-8")
-        assert "--extra feature" in content
-        for forbidden in _FORBIDDEN_CONTAINER_TOKENS:
-            assert forbidden not in content
+    removed_dockerfiles = [
+        _REPO_ROOT / "docker" / "Dockerfile.feast",
+        _REPO_ROOT / "docker" / "Dockerfile.feast-ui",
+        _REPO_ROOT / "docker" / "Dockerfile.mlflow",
+        _REPO_ROOT / "docker" / "Dockerfile.notebook",
+    ]
+    for path in removed_dockerfiles:
+        assert not path.exists(), f"Auxiliary Dockerfile should be removed: {path}"
 
-    mlflow_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.mlflow").read_text(encoding="utf-8")
-    assert "mlflow" in mlflow_dockerfile
-    assert "--backend-store-uri" in mlflow_dockerfile
-    assert "--serve-artifacts" in mlflow_dockerfile
-    assert "--allowed-hosts" in mlflow_dockerfile
-    assert "EXPOSE 5000" in mlflow_dockerfile
-    assert "HEALTHCHECK" in mlflow_dockerfile
+    feature_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.feature").read_text(encoding="utf-8")
+    assert "--extra feature" in feature_dockerfile
+    assert "feast" in feature_dockerfile and "apply" in feature_dockerfile
+    assert "banking_fti.features.pipeline" in feature_dockerfile
     for forbidden in _FORBIDDEN_CONTAINER_TOKENS:
-        assert forbidden not in mlflow_dockerfile
+        assert forbidden not in feature_dockerfile
 
     train_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.train").read_text(encoding="utf-8")
     assert "libgomp1" in train_dockerfile
@@ -121,13 +118,6 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
         {"xgboost", "lightgbm", "onnxmltools", "skl2onnx", "tensorflow", "torch"}
     )
 
-    notebook_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.notebook").read_text(
-        encoding="utf-8"
-    )
-    assert "libgomp1" in notebook_dockerfile
-    assert "COPY configs ./configs" in notebook_dockerfile
-    assert "--extra feature --extra train" in notebook_dockerfile
-
     compose = yaml.safe_load((_REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     assert "feast_data" in compose["volumes"]
     assert "model_artifacts" in compose["volumes"]
@@ -136,16 +126,13 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
 
     services = compose["services"]
     assert set(services.keys()) == {
-        "feast",
         "feature",
         "mlflow",
-        "notebook",
-        "feast-ui",
         "train",
         "serve-batch",
     }
 
-    for svc_name in ("feast", "feature", "notebook", "train", "serve-batch"):
+    for svc_name in ("feature", "train", "serve-batch"):
         assert "feast_data:/app/feature_repo/data" in services[svc_name]["volumes"]
         env_entries = services[svc_name].get("environment", {})
         env_keys = list(env_entries.keys()) if isinstance(env_entries, dict) else list(env_entries)
@@ -153,6 +140,8 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
             assert not any(str(key).startswith(prefix) for prefix in _CLOUD_SECRET_PREFIXES)
 
     mlflow_svc = services["mlflow"]
+    assert "build" not in mlflow_svc
+    assert str(mlflow_svc.get("image", "")).startswith("ghcr.io/mlflow/mlflow:")
     assert "5000:5000" in mlflow_svc["ports"]
     assert "mlflow_data:/mlflow" in mlflow_svc["volumes"]
     assert "healthcheck" in mlflow_svc
@@ -161,9 +150,7 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
     for key in mlflow_env_keys:
         assert not any(str(key).startswith(prefix) for prefix in _CLOUD_SECRET_PREFIXES)
 
-    assert (
-        services["feature"]["depends_on"]["feast"]["condition"] == "service_completed_successfully"
-    )
+    assert "depends_on" not in services["feature"]
     assert (
         services["train"]["depends_on"]["feature"]["condition"] == "service_completed_successfully"
     )
@@ -190,47 +177,13 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
     assert serve_batch_svc["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
     assert serve_batch_svc["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
 
-    assert (
-        services["notebook"]["depends_on"]["feature"]["condition"]
-        == "service_completed_successfully"
-    )
-    assert (
-        services["notebook"]["depends_on"]["train"]["condition"] == "service_completed_successfully"
-    )
-    assert (
-        services["notebook"]["depends_on"]["serve-batch"]["condition"]
-        == "service_completed_successfully"
-    )
-    assert services["notebook"]["depends_on"]["mlflow"]["condition"] == "service_healthy"
-    assert services["notebook"]["environment"]["MLFLOW_TRACKING_URI"] == "http://mlflow:5000"
-    assert services["notebook"]["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
-    assert services["notebook"]["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
-    assert (
-        services["notebook"]["environment"]["CREDIT_RISK_CONFIG_PATH"]
-        == "/app/configs/credit_risk.yaml"
-    )
-    assert (
-        services["notebook"]["environment"]["PREDICTION_OUTPUT_DIR"]
-        == "/app/artifacts/predictions/credit_risk_batch"
-    )
-    assert "8888:8888" in services["notebook"]["ports"]
-    notebook_volumes = services["notebook"]["volumes"]
-    assert "./notebooks:/app/notebooks" in notebook_volumes
-    assert "./feature_repo:/app/feature_repo" in notebook_volumes
-    assert "./src:/app/src" in notebook_volumes
-    assert "./configs:/app/configs:ro" in notebook_volumes
-    assert "model_artifacts:/app/artifacts/models" in notebook_volumes
-    assert "prediction_artifacts:/app/artifacts/predictions" in notebook_volumes
-    assert notebook_volumes.index("./feature_repo:/app/feature_repo") < notebook_volumes.index(
-        "feast_data:/app/feature_repo/data"
-    )
-
     makefile_text = (_REPO_ROOT / "Makefile").read_text(encoding="utf-8")
     for target in (
         "fetch-data:",
         "up:",
         "down:",
         "notebook:",
+        "feast-ui:",
         "train:",
         "serve-batch:",
         "mlflow:",
@@ -238,8 +191,11 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
         assert target in makefile_text
 
     assert compose["services"]["feature"]["environment"]["RAW_DATA_DIR"] == "/app/data/raw"
+    assert (
+        compose["services"]["feature"]["environment"]["FEATURE_DATA_SOURCE"]
+        == "${FEATURE_DATA_SOURCE:-simulator}"
+    )
     assert "./data/raw:/app/data/raw:ro" in compose["services"]["feature"]["volumes"]
-    assert "./data/raw:/app/data/raw:ro" in notebook_volumes
 
 
 def _write_sample_tutorial_csvs(raw_dir: Path) -> None:
