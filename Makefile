@@ -30,7 +30,7 @@ notebook:
 	uv run --with jupyter jupyter notebook --notebook-dir=notebooks
 
 feast-ui:
-	uv run feast -c feature_repo ui --port 8889
+	uv run --with grpcio feast -c feature_repo ui --port 8889
 
 train:
 	docker compose up --build train
