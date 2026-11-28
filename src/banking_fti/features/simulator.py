@@ -19,7 +19,7 @@ from banking_fti.core.contracts import (
     RawBankingBatch,
 )
 
-_HOME_OWNERSHIP_PROBS = (0.38, 0.42, 0.16, 0.04)
+_HOME_OWNERSHIP_PROBS = (0.35, 0.35, 0.20, 0.10)
 _LOAN_TERMS_MONTHS = (12, 24, 36, 48, 60)
 _DEFAULT_END_TIME = datetime(2026, 1, 1, 0, 0, tzinfo=UTC)
 
@@ -47,7 +47,7 @@ class SimulatorConfig:
     num_customers: int = 120
     backfill_days: int = 90
     avg_card_events_per_day: float = 0.6
-    avg_applications_per_day: float = 4.0
+    avg_applications_per_day: float = 16.0
     seed: int = 42
     drift_dti_shift: float = 0.28
     drift_utilization_shift: float = 0.20
@@ -265,13 +265,13 @@ class BankingEventSimulator:
             )
 
             income_norm = (identity.income_annual - 65000.0) / 35000.0
-            logit = (
-                -2.3
+            logit = 4.2 * (
+                -1.45
                 + 3.1 * dti_ratio
                 + 1.6 * utilization_ratio
                 + 0.75 * existing_delinquencies
                 + 0.90 * pub_rec_flag
-                - 0.45 * income_norm
+                - 0.08 * income_norm
             )
             default_prob = 1.0 / (1.0 + float(np.exp(-logit)))
             default_label = int(rng.random() < default_prob)

@@ -31,6 +31,7 @@ from banking_fti.core.contracts import (
     EVENT_TIMESTAMP_COL,
     compute_combined_schema_hash,
 )
+from banking_fti.core.preprocessor import TabularPreprocessor
 from banking_fti.ports.feature_store import FeatureStore
 from banking_fti.ports.model_registry import ModelRegistry, RegisteredModel
 from banking_fti.training.gates import (
@@ -40,7 +41,6 @@ from banking_fti.training.gates import (
     check_value_skew,
     evaluate_credit_risk_gate,
 )
-from banking_fti.training.preprocessor import TabularPreprocessor
 
 
 @dataclass(frozen=True)
