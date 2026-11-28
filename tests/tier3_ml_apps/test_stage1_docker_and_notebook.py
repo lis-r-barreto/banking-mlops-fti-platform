@@ -238,6 +238,10 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
         assert target in makefile_text
 
     assert compose["services"]["feature"]["environment"]["RAW_DATA_DIR"] == "/app/data/raw"
+    assert (
+        compose["services"]["feature"]["environment"]["FEATURE_DATA_SOURCE"]
+        == "${FEATURE_DATA_SOURCE:-simulator}"
+    )
     assert "./data/raw:/app/data/raw:ro" in compose["services"]["feature"]["volumes"]
     assert "./data/raw:/app/data/raw:ro" in notebook_volumes
 
