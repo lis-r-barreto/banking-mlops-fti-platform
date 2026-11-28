@@ -677,6 +677,52 @@ def test_cli_plan_promotion_reuses_release_branch_with_open_promotion_pr(
     assert payload["auto_merge"] is False
 
 
+def _open_release_pr_script() -> str:
+    """Return the github-script body for the open-release-pr job."""
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "cd-pipeline.yml").read_text(encoding="utf-8")
+    )
+    script = ""
+    for step in workflow["jobs"]["open-release-pr"]["steps"]:
+        with_ = step.get("with") or {}
+        if isinstance(with_.get("script"), str):
+            script = with_["script"]
+    return script
+
+
+def test_cd_pipeline_open_release_pr_logs_plan_before_actions() -> None:
+    script = _open_release_pr_script()
+    assert "core.info(" in script
+    log_marker = "`Promotion plan: ${JSON.stringify("
+    assert log_marker in script
+    assert script.index(log_marker) < script.index("pulls.create(")
+    assert script.index(log_marker) < script.index("pulls.update(")
+
+
+def test_cd_pipeline_create_ref_only_swallows_existing_reference() -> None:
+    script = _open_release_pr_script()
+    assert "reference already exists" in script
+    assert "throw err" in script
+    assert "core.error(" in script
+    assert "err.status !== 422" not in script
+
+
+def test_cd_pipeline_verifies_base_branch_exists_before_pull_request() -> None:
+    script = _open_release_pr_script()
+    assert "ref: `heads/${plan.base}`" in script
+    assert "does not exist" in script
+    assert script.index("ref: `heads/${plan.base}`") < script.index("pulls.create(")
+    assert script.index("ref: `heads/${plan.base}`") < script.index("pulls.update(")
+
+
+def test_cd_pipeline_pull_request_creation_keeps_auto_merge_disabled() -> None:
+    script = _open_release_pr_script()
+    assert "pulls.create({" in script
+    assert "pulls.update({" in script
+    assert "auto_merge" not in script
+
+
 def test_plan_develop_to_release_pr_ignores_release_commit_on_main_for_open_promotion_pr() -> None:
     plan = plan_develop_to_release_pr(
         latest_main_tag="v0.3.0",
