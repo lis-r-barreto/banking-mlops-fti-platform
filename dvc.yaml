@@ -1,0 +1,73 @@
+stages:
+  feast_apply:
+    cmd: feast -c feature_repo apply
+    deps:
+      - feature_repo/feature_store.yaml
+      - feature_repo/entities.py
+      - feature_repo/feature_views.py
+    outs:
+      - feature_repo/data/registry.db:
+          persist: true
+
+  feature_ingest:
+    cmd: python -m banking_fti.features.pipeline --repo-path feature_repo --data-dir feature_repo/data --data-source ${features.data_source} --num-customers ${features.num_customers} --backfill-days ${features.backfill_days} --seed ${features.seed} --incremental-batches ${features.incremental_batches}
+    deps:
+      - feature_repo/data/registry.db
+      - src/banking_fti/core/contracts.py
+      - src/banking_fti/core/validation.py
+      - src/banking_fti/features/causal_aggs.py
+      - src/banking_fti/features/csv_loader.py
+      - src/banking_fti/features/pipeline.py
+      - src/banking_fti/features/simulator.py
+    params:
+      - features.data_source
+      - features.num_customers
+      - features.backfill_days
+      - features.seed
+      - features.incremental_batches
+    outs:
+      - feature_repo/data/customer_profiles.parquet:
+          persist: true
+      - feature_repo/data/card_window_aggs.parquet:
+          persist: true
+      - feature_repo/data/credit_applications.parquet:
+          persist: true
+
+  train_credit_risk:
+    cmd: python -m banking_fti.training.pipeline --repo-path feature_repo --data-dir feature_repo/data --artifact-dir artifacts/models --model ${credit_risk.model_name} --test-size ${credit_risk.training.test_size} --seed ${credit_risk.training.random_state} --num-boost-round ${credit_risk.training.num_boost_round}
+    deps:
+      - configs/credit_risk.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/credit_applications.parquet
+      - src/banking_fti/core/preprocessor.py
+      - src/banking_fti/training/gates.py
+      - src/banking_fti/training/pipeline.py
+    params:
+      - credit_risk.model_name
+      - credit_risk.training
+    outs:
+      - artifacts/models:
+          persist: true
+
+  score_credit_risk_batch:
+    cmd: python -m banking_fti.inference.batch.credit_risk_scorer --config configs/credit_risk.yaml --repo-path feature_repo --data-dir feature_repo/data --model ${credit_risk.model_name} --output-dir ${credit_risk.inference.output_dir}
+    deps:
+      - artifacts/models
+      - configs/credit_risk.yaml
+      - feature_repo/data/customer_profiles.parquet
+      - feature_repo/data/card_window_aggs.parquet
+      - feature_repo/data/credit_applications.parquet
+      - src/banking_fti/core/preprocessor.py
+      - src/banking_fti/core/validation.py
+      - src/banking_fti/inference/batch/credit_risk_scorer.py
+    params:
+      - credit_risk.model_name
+      - credit_risk.inference.output_dir
+    outs:
+      - artifacts/predictions/credit_risk_batch/latest_predictions.parquet:
+          persist: true
+      - artifacts/predictions/credit_risk_batch/portfolio_summary.json:
+          persist: true
+      - artifacts/predictions/credit_risk_batch/portfolio_report.html:
+          persist: true

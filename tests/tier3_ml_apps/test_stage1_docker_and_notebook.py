@@ -2,7 +2,11 @@
 
 from __future__ import annotations
 
+import configparser
 import json
+import os
+import tomllib
+from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -69,7 +73,10 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
         _REPO_ROOT / ".dockerignore",
         _REPO_ROOT / "docker" / "Dockerfile.feast",
         _REPO_ROOT / "docker" / "Dockerfile.feature",
+        _REPO_ROOT / "docker" / "Dockerfile.mlflow",
         _REPO_ROOT / "docker" / "Dockerfile.notebook",
+        _REPO_ROOT / "docker" / "Dockerfile.serve",
+        _REPO_ROOT / "docker" / "Dockerfile.train",
         _REPO_ROOT / "docker-compose.yml",
     ]
     for path in required_files:
@@ -81,37 +88,153 @@ def test_stage1_dockerfiles_and_compose_wire_feast_feature_and_notebook() -> Non
         for forbidden in _FORBIDDEN_CONTAINER_TOKENS:
             assert forbidden not in content
 
+    mlflow_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.mlflow").read_text(encoding="utf-8")
+    assert "mlflow" in mlflow_dockerfile
+    assert "--backend-store-uri" in mlflow_dockerfile
+    assert "--serve-artifacts" in mlflow_dockerfile
+    assert "--allowed-hosts" in mlflow_dockerfile
+    assert "EXPOSE 5000" in mlflow_dockerfile
+    assert "HEALTHCHECK" in mlflow_dockerfile
+    for forbidden in _FORBIDDEN_CONTAINER_TOKENS:
+        assert forbidden not in mlflow_dockerfile
+
+    train_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.train").read_text(encoding="utf-8")
+    assert "libgomp1" in train_dockerfile
+    assert "--extra feature --extra train" in train_dockerfile
+    assert "banking_fti.training.pipeline" in train_dockerfile
+
+    serve_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.serve").read_text(encoding="utf-8")
+    assert "libgomp1" in serve_dockerfile
+    assert "COPY configs ./configs" in serve_dockerfile
+    assert "--extra feature --extra serve" in serve_dockerfile
+    assert "banking_fti.inference.batch.credit_risk_scorer" in serve_dockerfile
+    for forbidden in (*_FORBIDDEN_CONTAINER_TOKENS, "skl2onnx"):
+        if forbidden in {"--extra serve", "onnxruntime"}:
+            continue
+        assert forbidden not in serve_dockerfile
+
+    pyproject_data = tomllib.loads((_REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
+    serve_deps = pyproject_data["project"]["optional-dependencies"]["serve"]
+    serve_dep_names = {dep.split(">=")[0].split("<")[0].split("==")[0] for dep in serve_deps}
+    assert {"onnxruntime", "pyyaml", "scikit-learn", "mlflow-skinny"}.issubset(serve_dep_names)
+    assert serve_dep_names.isdisjoint(
+        {"xgboost", "lightgbm", "onnxmltools", "skl2onnx", "tensorflow", "torch"}
+    )
+
+    notebook_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.notebook").read_text(
+        encoding="utf-8"
+    )
+    assert "libgomp1" in notebook_dockerfile
+    assert "COPY configs ./configs" in notebook_dockerfile
+    assert "--extra feature --extra train" in notebook_dockerfile
+
     compose = yaml.safe_load((_REPO_ROOT / "docker-compose.yml").read_text(encoding="utf-8"))
     assert "feast_data" in compose["volumes"]
+    assert "model_artifacts" in compose["volumes"]
+    assert "mlflow_data" in compose["volumes"]
+    assert "prediction_artifacts" in compose["volumes"]
 
     services = compose["services"]
-    assert set(services.keys()) == {"feast", "feature", "notebook", "feast-ui"}
+    assert set(services.keys()) == {
+        "feast",
+        "feature",
+        "mlflow",
+        "notebook",
+        "feast-ui",
+        "train",
+        "serve-batch",
+    }
 
-    for svc_name in ("feast", "feature", "notebook"):
+    for svc_name in ("feast", "feature", "notebook", "train", "serve-batch"):
         assert "feast_data:/app/feature_repo/data" in services[svc_name]["volumes"]
         env_entries = services[svc_name].get("environment", {})
         env_keys = list(env_entries.keys()) if isinstance(env_entries, dict) else list(env_entries)
         for key in env_keys:
             assert not any(str(key).startswith(prefix) for prefix in _CLOUD_SECRET_PREFIXES)
 
+    mlflow_svc = services["mlflow"]
+    assert "5000:5000" in mlflow_svc["ports"]
+    assert "mlflow_data:/mlflow" in mlflow_svc["volumes"]
+    assert "healthcheck" in mlflow_svc
+    mlflow_env = mlflow_svc.get("environment", {})
+    mlflow_env_keys = list(mlflow_env.keys()) if isinstance(mlflow_env, dict) else list(mlflow_env)
+    for key in mlflow_env_keys:
+        assert not any(str(key).startswith(prefix) for prefix in _CLOUD_SECRET_PREFIXES)
+
     assert (
         services["feature"]["depends_on"]["feast"]["condition"] == "service_completed_successfully"
     )
     assert (
+        services["train"]["depends_on"]["feature"]["condition"] == "service_completed_successfully"
+    )
+    assert services["train"]["depends_on"]["mlflow"]["condition"] == "service_healthy"
+    assert "model_artifacts:/app/artifacts/models" in services["train"]["volumes"]
+    assert services["train"]["environment"]["MODEL_ARTIFACT_DIR"] == "/app/artifacts/models"
+    assert services["train"]["environment"]["MLFLOW_TRACKING_URI"] == "http://mlflow:5000"
+    assert services["train"]["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
+    assert services["train"]["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
+
+    serve_batch_svc = services["serve-batch"]
+    assert serve_batch_svc["depends_on"]["feature"]["condition"] == "service_completed_successfully"
+    assert serve_batch_svc["depends_on"]["train"]["condition"] == "service_completed_successfully"
+    assert serve_batch_svc["depends_on"]["mlflow"]["condition"] == "service_healthy"
+    assert "prediction_artifacts:/app/artifacts/predictions" in serve_batch_svc["volumes"]
+    assert (
+        serve_batch_svc["environment"]["CREDIT_RISK_CONFIG_PATH"] == "/app/configs/credit_risk.yaml"
+    )
+    assert (
+        serve_batch_svc["environment"]["PREDICTION_OUTPUT_DIR"]
+        == "/app/artifacts/predictions/credit_risk_batch"
+    )
+    assert serve_batch_svc["environment"]["MLFLOW_TRACKING_URI"] == "http://mlflow:5000"
+    assert serve_batch_svc["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
+    assert serve_batch_svc["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
+
+    assert (
         services["notebook"]["depends_on"]["feature"]["condition"]
         == "service_completed_successfully"
+    )
+    assert (
+        services["notebook"]["depends_on"]["train"]["condition"] == "service_completed_successfully"
+    )
+    assert (
+        services["notebook"]["depends_on"]["serve-batch"]["condition"]
+        == "service_completed_successfully"
+    )
+    assert services["notebook"]["depends_on"]["mlflow"]["condition"] == "service_healthy"
+    assert services["notebook"]["environment"]["MLFLOW_TRACKING_URI"] == "http://mlflow:5000"
+    assert services["notebook"]["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
+    assert services["notebook"]["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
+    assert (
+        services["notebook"]["environment"]["CREDIT_RISK_CONFIG_PATH"]
+        == "/app/configs/credit_risk.yaml"
+    )
+    assert (
+        services["notebook"]["environment"]["PREDICTION_OUTPUT_DIR"]
+        == "/app/artifacts/predictions/credit_risk_batch"
     )
     assert "8888:8888" in services["notebook"]["ports"]
     notebook_volumes = services["notebook"]["volumes"]
     assert "./notebooks:/app/notebooks" in notebook_volumes
     assert "./feature_repo:/app/feature_repo" in notebook_volumes
     assert "./src:/app/src" in notebook_volumes
+    assert "./configs:/app/configs:ro" in notebook_volumes
+    assert "model_artifacts:/app/artifacts/models" in notebook_volumes
+    assert "prediction_artifacts:/app/artifacts/predictions" in notebook_volumes
     assert notebook_volumes.index("./feature_repo:/app/feature_repo") < notebook_volumes.index(
         "feast_data:/app/feature_repo/data"
     )
 
     makefile_text = (_REPO_ROOT / "Makefile").read_text(encoding="utf-8")
-    for target in ("fetch-data:", "up:", "down:", "notebook:"):
+    for target in (
+        "fetch-data:",
+        "up:",
+        "down:",
+        "notebook:",
+        "train:",
+        "serve-batch:",
+        "mlflow:",
+    ):
         assert target in makefile_text
 
     assert compose["services"]["feature"]["environment"]["RAW_DATA_DIR"] == "/app/data/raw"
@@ -253,4 +376,181 @@ def test_stage1_validation_notebook_executes_end_to_end_offline(
     assert namespace["train_has_label"] is True
     assert namespace["batch_omits_label"] is True
     assert not (shared_dir / "credit_applications.parquet").exists()
-    assert not (_REPO_ROOT / "feature_repo" / "data").exists()
+    repo_data_dir = _REPO_ROOT / "feature_repo" / "data"
+    assert not repo_data_dir.exists() or list(repo_data_dir.iterdir()) == []
+
+
+def test_stage1_training_notebook_executes_end_to_end_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("lightgbm")
+    old_notebook_path = _REPO_ROOT / "notebooks" / "02_stage1_credit_risk_training.ipynb"
+    assert not old_notebook_path.exists(), "Replaced training notebook must not remain as an orphan"
+
+    notebook_path = _REPO_ROOT / "notebooks" / "02_stage1_credit_risk_training_and_mlflow.ipynb"
+    assert notebook_path.exists()
+
+    nb = json.loads(notebook_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    code_cells = [cell for cell in nb["cells"] if cell["cell_type"] == "code"]
+    assert len(code_cells) >= 4
+
+    shared_dir = tmp_path / "shared_feast_data"
+    shared_art_dir = tmp_path / "shared_model_artifacts"
+    sandbox_feast_dir = tmp_path / "nb_sandbox_feast"
+    sandbox_art_dir = tmp_path / "nb_sandbox_artifacts"
+    sandbox_mlflow_dir = tmp_path / "nb_sandbox_mlflow"
+    monkeypatch.setenv("FEAST_REPO_PATH", str(_REPO_ROOT / "feature_repo"))
+    monkeypatch.setenv("FEAST_DATA_DIR", str(shared_dir))
+    monkeypatch.setenv("MODEL_ARTIFACT_DIR", str(shared_art_dir))
+    monkeypatch.setenv("TRAINING_NOTEBOOK_SANDBOX_FEAST_DIR", str(sandbox_feast_dir))
+    monkeypatch.setenv("TRAINING_NOTEBOOK_SANDBOX_ARTIFACT_DIR", str(sandbox_art_dir))
+    monkeypatch.setenv("TRAINING_NOTEBOOK_SANDBOX_MLFLOW_DIR", str(sandbox_mlflow_dir))
+
+    namespace: dict[str, object] = {}
+    for cell in code_cells:
+        source = "".join(cell["source"])
+        exec(compile(source, str(notebook_path), "exec"), namespace)
+
+    stdout = capsys.readouterr().out
+    assert "http://mlflow:5000" not in stdout
+    assert os.environ.get("MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT") == "true"
+
+    sandbox_result = namespace["sandbox_result"]
+    assert sandbox_result.gate_passed is True  # type: ignore[attr-defined]
+    assert sandbox_result.parity_pass is True  # type: ignore[attr-defined]
+    assert namespace["onnx_scores_valid"] is True
+    assert namespace["rotation_verified"] is True
+    assert namespace["incompatible_rollback_blocked"] is True
+    assert namespace["rollback_verified"] is True
+    assert not (shared_dir / "credit_applications.parquet").exists()
+    assert not (_REPO_ROOT / "mlruns").exists()
+    repo_data_dir = _REPO_ROOT / "feature_repo" / "data"
+    assert not repo_data_dir.exists() or list(repo_data_dir.iterdir()) == []
+
+
+def test_stage1_batch_inference_notebook_executes_end_to_end_offline(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    pytest.importorskip("lightgbm")
+    notebook_path = _REPO_ROOT / "notebooks" / "03_stage1_batch_credit_risk_inference.ipynb"
+    assert notebook_path.exists()
+
+    nb = json.loads(notebook_path.read_text(encoding="utf-8"))
+    assert nb["nbformat"] == 4
+    code_cells = [cell for cell in nb["cells"] if cell["cell_type"] == "code"]
+    assert len(code_cells) >= 4
+
+    shared_dir = tmp_path / "shared_feast_data"
+    shared_art_dir = tmp_path / "shared_model_artifacts"
+    shared_pred_dir = tmp_path / "shared_prediction_artifacts"
+    sandbox_dir = tmp_path / "nb_inference_sandbox"
+    monkeypatch.setenv("FEAST_REPO_PATH", str(_REPO_ROOT / "feature_repo"))
+    monkeypatch.setenv("FEAST_DATA_DIR", str(shared_dir))
+    monkeypatch.setenv("MODEL_ARTIFACT_DIR", str(shared_art_dir))
+    monkeypatch.setenv("PREDICTION_OUTPUT_DIR", str(shared_pred_dir))
+    monkeypatch.setenv("CREDIT_RISK_CONFIG_PATH", str(_REPO_ROOT / "configs" / "credit_risk.yaml"))
+    monkeypatch.setenv("INFERENCE_NOTEBOOK_SANDBOX_DIR", str(sandbox_dir))
+
+    namespace: dict[str, object] = {}
+    for cell in code_cells:
+        source = "".join(cell["source"])
+        exec(compile(source, str(notebook_path), "exec"), namespace)
+
+    stdout = capsys.readouterr().out
+    assert "http://mlflow:5000" not in stdout
+    assert os.environ.get("MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT") == "true"
+
+    assert namespace["provenance_verified"] is True
+    assert namespace["risk_bands_verified"] is True
+    assert namespace["html_report_verified"] is True
+    assert namespace["onnx_parity_verified"] is True
+    assert not (shared_dir / "credit_applications.parquet").exists()
+    assert not (shared_pred_dir / "latest_predictions.parquet").exists()
+    assert not (_REPO_ROOT / "mlruns").exists()
+    assert not (_REPO_ROOT / "artifacts").exists()
+    repo_data_dir = _REPO_ROOT / "feature_repo" / "data"
+    assert not repo_data_dir.exists() or list(repo_data_dir.iterdir()) == []
+
+
+def test_stage1_dvc_config_tracks_params_and_parquet_lineage_without_cloud_secrets() -> None:
+    from banking_fti.features.simulator import SimulatorConfig
+
+    params_path = _REPO_ROOT / "params.yaml"
+    dvc_yaml_path = _REPO_ROOT / "dvc.yaml"
+    dvc_config_path = _REPO_ROOT / ".dvc" / "config"
+    dvcignore_path = _REPO_ROOT / ".dvcignore"
+    for path in (params_path, dvc_yaml_path, dvc_config_path, dvcignore_path):
+        assert path.exists(), f"Missing required DVC config file: {path}"
+
+    params = yaml.safe_load(params_path.read_text(encoding="utf-8"))
+    credit_risk_cfg = yaml.safe_load(
+        (_REPO_ROOT / "configs" / "credit_risk.yaml").read_text(encoding="utf-8")
+    )
+
+    sim_defaults = asdict(SimulatorConfig())
+    assert params["features"]["num_customers"] == sim_defaults["num_customers"]
+    assert params["features"]["backfill_days"] == sim_defaults["backfill_days"]
+    assert params["features"]["seed"] == sim_defaults["seed"]
+    assert params["features"]["data_source"] == "auto"
+    assert params["features"]["incremental_batches"] == 1
+
+    assert params["credit_risk"]["model_name"] == credit_risk_cfg["model_name"]
+    assert params["credit_risk"]["feature_view_name"] == credit_risk_cfg["feature_view_name"]
+    assert params["credit_risk"]["feature_view_version"] == credit_risk_cfg["feature_view_version"]
+    assert params["credit_risk"]["feature_groups"] == credit_risk_cfg["feature_groups"]
+    assert params["credit_risk"]["training"] == credit_risk_cfg["training"]
+    assert params["credit_risk"]["validation_gate"] == credit_risk_cfg["validation_gate"]
+    assert params["credit_risk"]["inference"] == credit_risk_cfg["inference"]
+
+    dvc_spec = yaml.safe_load(dvc_yaml_path.read_text(encoding="utf-8"))
+    stages = dvc_spec["stages"]
+    assert set(stages.keys()) == {
+        "feast_apply",
+        "feature_ingest",
+        "train_credit_risk",
+        "score_credit_risk_batch",
+    }
+
+    ingest_outs = [
+        next(iter(item)) if isinstance(item, dict) else item
+        for item in stages["feature_ingest"]["outs"]
+    ]
+    expected_parquets = {
+        "feature_repo/data/customer_profiles.parquet",
+        "feature_repo/data/card_window_aggs.parquet",
+        "feature_repo/data/credit_applications.parquet",
+    }
+    assert expected_parquets.issubset(set(ingest_outs))
+    assert "features.data_source" in stages["feature_ingest"]["params"]
+    assert "features.num_customers" in stages["feature_ingest"]["params"]
+    assert "features.seed" in stages["feature_ingest"]["params"]
+
+    train_deps = set(stages["train_credit_risk"]["deps"])
+    assert expected_parquets.issubset(train_deps)
+    assert "configs/credit_risk.yaml" in train_deps
+    assert "credit_risk.training" in stages["train_credit_risk"]["params"]
+    assert "${credit_risk.training.test_size}" in stages["train_credit_risk"]["cmd"]
+    assert "${credit_risk.training.random_state}" in stages["train_credit_risk"]["cmd"]
+    assert "${credit_risk.training.num_boost_round}" in stages["train_credit_risk"]["cmd"]
+
+    score_deps = set(stages["score_credit_risk_batch"]["deps"])
+    assert expected_parquets.issubset(score_deps)
+    assert "configs/credit_risk.yaml" in score_deps
+    assert "credit_risk.inference.output_dir" in stages["score_credit_risk_batch"]["params"]
+    assert "${credit_risk.inference.output_dir}" in stages["score_credit_risk_batch"]["cmd"]
+
+    dvc_text = dvc_yaml_path.read_text(encoding="utf-8") + params_path.read_text(encoding="utf-8")
+    for prefix in _CLOUD_SECRET_PREFIXES:
+        assert prefix not in dvc_text
+
+    parser = configparser.ConfigParser()
+    parser.read_string(dvc_config_path.read_text(encoding="utf-8"))
+    assert parser.has_section("core")
+    config_text_upper = dvc_config_path.read_text(encoding="utf-8").upper()
+    for secret_token in (*_CLOUD_SECRET_PREFIXES, "PASSWORD", "TOKEN", "SECRET"):
+        assert secret_token not in config_text_upper

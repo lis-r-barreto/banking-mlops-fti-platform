@@ -322,12 +322,15 @@ feature = [
 ]
 serve = [
     { name = "fastapi" },
+    { name = "mlflow-skinny" },
     { name = "numpy" },
     { name = "onnxruntime" },
     { name = "pandas" },
     { name = "pandera" },
     { name = "pyarrow" },
     { name = "pydantic" },
+    { name = "pyyaml" },
+    { name = "scikit-learn" },
     { name = "uvicorn" },
 ]
 train = [
@@ -347,6 +350,7 @@ requires-dist = [
     { name = "feast", marker = "extra == 'feature'", specifier = ">=0.40" },
     { name = "lightgbm", marker = "extra == 'train'", specifier = ">=4.5" },
     { name = "mlflow", marker = "extra == 'train'", specifier = ">=2.17" },
+    { name = "mlflow-skinny", marker = "extra == 'serve'", specifier = ">=2.17" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.13" },
     { name = "numpy", marker = "extra == 'feature'", specifier = ">=1.26" },
     { name = "numpy", marker = "extra == 'serve'", specifier = ">=1.26" },
@@ -365,8 +369,10 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5.0" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6.0" },
+    { name = "pyyaml", marker = "extra == 'serve'", specifier = ">=6.0" },
     { name = "pyyaml", marker = "extra == 'train'", specifier = ">=6.0" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.7" },
+    { name = "scikit-learn", marker = "extra == 'serve'", specifier = ">=1.5" },
     { name = "scikit-learn", marker = "extra == 'train'", specifier = ">=1.5" },
     { name = "skl2onnx", marker = "extra == 'train'", specifier = ">=1.17" },
     { name = "uvicorn", marker = "extra == 'serve'", specifier = ">=0.32" },

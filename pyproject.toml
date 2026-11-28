@@ -29,12 +29,15 @@ train = [
 ]
 serve = [
     "fastapi>=0.115",
+    "mlflow-skinny>=2.17",
     "numpy>=1.26",
     "onnxruntime>=1.19",
     "pandas>=2.2,<3",
     "pandera>=0.20",
     "pyarrow>=17.0",
     "pydantic>=2.9",
+    "pyyaml>=6.0",
+    "scikit-learn>=1.5",
     "uvicorn>=0.32",
 ]
 dev = [

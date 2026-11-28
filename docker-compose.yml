@@ -24,6 +24,73 @@ services:
       - ./data/raw:/app/data/raw:ro
       - feast_data:/app/feature_repo/data
 
+  mlflow:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.mlflow
+    environment:
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+    ports:
+      - "5000:5000"
+    volumes:
+      - mlflow_data:/mlflow
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:5000/health', timeout=2)"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+      start_period: 15s
+
+  train:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.train
+    depends_on:
+      feature:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_healthy
+    environment:
+      <<: *feast-env
+      MODEL_ARTIFACT_DIR: /app/artifacts/models
+      TRAINING_EXECUTOR: local_docker
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
+      MLFLOW_EXPERIMENT_NAME: banking_fti
+      MLFLOW_ENVIRONMENT: local
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
+      GIT_SHA: ${GIT_SHA:-unknown}
+      DVC_LOCK_HASH: ${DVC_LOCK_HASH:-untracked}
+    volumes:
+      - feast_data:/app/feature_repo/data
+      - model_artifacts:/app/artifacts/models
+
+  serve-batch:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.serve
+    depends_on:
+      feature:
+        condition: service_completed_successfully
+      train:
+        condition: service_completed_successfully
+      mlflow:
+        condition: service_healthy
+    environment:
+      <<: *feast-env
+      CREDIT_RISK_CONFIG_PATH: /app/configs/credit_risk.yaml
+      PREDICTION_OUTPUT_DIR: /app/artifacts/predictions/credit_risk_batch
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
+      MLFLOW_EXPERIMENT_NAME: banking_fti
+      MLFLOW_ENVIRONMENT: local
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
+    volumes:
+      - feast_data:/app/feature_repo/data
+      - prediction_artifacts:/app/artifacts/predictions
+
   feast-ui:
     build:
       context: .
@@ -44,15 +111,37 @@ services:
     depends_on:
       feature:
         condition: service_completed_successfully
-    environment: *feast-env
+      mlflow:
+        condition: service_healthy
+      train:
+        condition: service_completed_successfully
+      serve-batch:
+        condition: service_completed_successfully
+    environment:
+      <<: *feast-env
+      MODEL_ARTIFACT_DIR: /app/artifacts/models
+      CREDIT_RISK_CONFIG_PATH: /app/configs/credit_risk.yaml
+      PREDICTION_OUTPUT_DIR: /app/artifacts/predictions/credit_risk_batch
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
+      MLFLOW_EXPERIMENT_NAME: banking_fti
+      MLFLOW_ENVIRONMENT: local
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
     ports:
       - "8888:8888"
     volumes:
       - ./notebooks:/app/notebooks
       - ./feature_repo:/app/feature_repo
       - ./src:/app/src
+      - ./configs:/app/configs:ro
       - ./data/raw:/app/data/raw:ro
       - feast_data:/app/feature_repo/data
+      - model_artifacts:/app/artifacts/models
+      - prediction_artifacts:/app/artifacts/predictions
 
 volumes:
   feast_data: {}
+  model_artifacts: {}
+  mlflow_data: {}
+  prediction_artifacts: {}
