@@ -1,0 +1,30 @@
+model_name: credit_risk_batch
+feature_view_name: credit_applications
+feature_view_version: v1
+feature_groups:
+  - customer_profiles
+  - card_window_aggs
+  - credit_applications
+
+training:
+  test_size: 0.25
+  random_state: 42
+  num_boost_round: 100
+
+validation_gate:
+  min_roc_auc: 0.75
+  min_default_recall: 0.65
+  max_brier_score: 0.25
+  max_onnx_diff: 1.0e-5
+  decision_threshold: 0.5
+  min_slice_samples: 5
+  min_cohort_recall: 0.50
+  max_cohort_recall_gap: 0.25
+  tie_tolerance: 0.005
+
+inference:
+  decision_threshold: 0.5
+  risk_bands:
+    low_max: 0.30
+    medium_max: 0.60
+  output_dir: artifacts/predictions/credit_risk_batch

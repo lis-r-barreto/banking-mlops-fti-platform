@@ -9,11 +9,13 @@ import pandas as pd
 import pytest
 
 from banking_fti.core.contracts import (
+    BATCH_CREDIT_RISK_OUTPUT_COLUMNS,
     CARD_WINDOW_AGGS_CONTRACT,
     CREDIT_APPLICATIONS_CONTRACT,
     CUSTOMER_PROFILES_CONTRACT,
     FEATURE_GROUP_CONTRACTS,
     HOME_OWNERSHIP_VALUES,
+    RISK_BAND_VALUES,
     ColumnSpec,
     RawBankingBatch,
     compute_combined_schema_hash,
@@ -21,6 +23,8 @@ from banking_fti.core.contracts import (
 )
 from banking_fti.core.validation import (
     SchemaValidationError,
+    validate_batch_credit_risk_inputs,
+    validate_batch_credit_risk_outputs,
     validate_card_events,
     validate_card_window_aggs,
     validate_credit_applications,
@@ -228,3 +232,115 @@ def test_validate_card_window_aggs_rejects_24h_exceeding_7d_and_nan() -> None:
     nan_avg.loc[0, "tx_amount_mavg_7d"] = np.nan
     with pytest.raises(SchemaValidationError):
         validate_card_window_aggs(nan_avg)
+
+
+def _valid_batch_credit_risk_inputs_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "application_id": ["APP-00001", "APP-00002"],
+            "customer_id": ["CUST-00001", "CUST-00002"],
+            "event_timestamp": pd.to_datetime(
+                ["2026-01-02T09:00:00Z", "2026-01-02T10:00:00Z"], utc=True
+            ).astype("datetime64[ns, UTC]"),
+            "age_years": np.array([34.0, 41.0], dtype=np.float64),
+            "income_annual": np.array([85000.0, 62000.0], dtype=np.float64),
+            "employment_years": np.array([6.5, 3.0], dtype=np.float64),
+            "home_ownership": pd.Series(["MORTGAGE", None], dtype=object),
+            "tenure_months": np.array([48.0, 12.0], dtype=np.float64),
+            "num_active_cards": np.array([2.0, 1.0], dtype=np.float64),
+            "tx_amount_mavg_7d": np.array([98.25, np.nan], dtype=np.float64),
+            "tx_amount_mstd_7d": np.array([14.50, np.nan], dtype=np.float64),
+            "tx_count_24h": np.array([2.0, np.nan], dtype=np.float64),
+            "tx_count_7d": np.array([5.0, np.nan], dtype=np.float64),
+            "loc_delta_mavg_7d": np.array([3.4, np.nan], dtype=np.float64),
+            "loan_amount": np.array([15000.0, 22000.0], dtype=np.float64),
+            "loan_term_months": np.array([36, 48], dtype=np.int64),
+            "dti_ratio": np.array([0.22, 0.45], dtype=np.float64),
+            "existing_delinquencies": np.array([0, 1], dtype=np.int64),
+            "utilization_ratio": np.array([0.31, 0.72], dtype=np.float64),
+            "pub_rec_flag": np.array([0, 1], dtype=np.int64),
+        }
+    )
+
+
+def _valid_batch_credit_risk_outputs_df() -> pd.DataFrame:
+    return pd.DataFrame(
+        {
+            "application_id": ["APP-00001", "APP-00002"],
+            "customer_id": ["CUST-00001", "CUST-00002"],
+            "default_probability": np.array([0.12, 0.78], dtype=np.float64),
+            "predicted_default": np.array([0, 1], dtype=np.int64),
+            "risk_band": ["low", "high"],
+            "model_version": np.array([1, 1], dtype=np.int64),
+            "feature_view_version": ["v1", "v1"],
+            "scored_at": pd.to_datetime(
+                ["2026-01-03T00:00:00Z", "2026-01-03T00:00:00Z"], utc=True
+            ).astype("datetime64[ns, UTC]"),
+        }
+    )
+
+
+def test_validate_batch_credit_risk_inputs_accepts_unlabelled_joined_and_nullable_aggs() -> None:
+    assert RISK_BAND_VALUES == ("low", "medium", "high")
+    assert BATCH_CREDIT_RISK_OUTPUT_COLUMNS == (
+        "application_id",
+        "customer_id",
+        "default_probability",
+        "predicted_default",
+        "risk_band",
+        "model_version",
+        "feature_view_version",
+        "scored_at",
+    )
+    validated = validate_batch_credit_risk_inputs(_valid_batch_credit_risk_inputs_df())
+    assert len(validated) == 2
+
+
+def test_validate_batch_credit_risk_inputs_rejects_labels_inf_and_invalid_values() -> None:
+    with_label = _valid_batch_credit_risk_inputs_df().assign(
+        default_label=np.array([0, 1], dtype=np.int64)
+    )
+    with pytest.raises(SchemaValidationError) as exc_info:
+        validate_batch_credit_risk_inputs(with_label)
+    assert exc_info.value.dataset_name == "batch_credit_risk_inputs"
+
+    inf_df = _valid_batch_credit_risk_inputs_df()
+    inf_df.loc[1, "tx_amount_mavg_7d"] = np.inf
+    with pytest.raises(SchemaValidationError):
+        validate_batch_credit_risk_inputs(inf_df)
+
+    bad_loan = _valid_batch_credit_risk_inputs_df()
+    bad_loan.loc[0, "loan_amount"] = 0.0
+    with pytest.raises(SchemaValidationError):
+        validate_batch_credit_risk_inputs(bad_loan)
+
+    bad_home = _valid_batch_credit_risk_inputs_df()
+    bad_home.loc[0, "home_ownership"] = "INVALID_HOME"
+    with pytest.raises(SchemaValidationError):
+        validate_batch_credit_risk_inputs(bad_home)
+
+
+def test_validate_batch_credit_risk_outputs_validates_contract_and_rejects_violations() -> None:
+    validated = validate_batch_credit_risk_outputs(_valid_batch_credit_risk_outputs_df())
+    assert validated["risk_band"].tolist() == ["low", "high"]
+
+    bad_prob = _valid_batch_credit_risk_outputs_df()
+    bad_prob.loc[0, "default_probability"] = 1.05
+    with pytest.raises(SchemaValidationError) as exc_info:
+        validate_batch_credit_risk_outputs(bad_prob)
+    assert exc_info.value.dataset_name == "batch_credit_risk_outputs"
+
+    bad_band = _valid_batch_credit_risk_outputs_df()
+    bad_band.loc[0, "risk_band"] = "critical"
+    with pytest.raises(SchemaValidationError):
+        validate_batch_credit_risk_outputs(bad_band)
+
+    bad_ver = _valid_batch_credit_risk_outputs_df()
+    bad_ver.loc[0, "model_version"] = 0
+    with pytest.raises(SchemaValidationError):
+        validate_batch_credit_risk_outputs(bad_ver)
+
+    naive_scored = _valid_batch_credit_risk_outputs_df()
+    naive_scored["scored_at"] = pd.to_datetime(["2026-01-03T00:00:00", "2026-01-03T00:00:00"])
+    with pytest.raises(SchemaValidationError):
+        validate_batch_credit_risk_outputs(naive_scored)
