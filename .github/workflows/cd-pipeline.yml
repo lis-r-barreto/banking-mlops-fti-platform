@@ -6,6 +6,7 @@ on:
       - "develop"
       - "release/v*"
       - "main"
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -100,6 +101,7 @@ jobs:
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -217,6 +219,33 @@ jobs:
             if (plan.action === "noop") {
               core.info(plan.body || "No release PR action required.");
               return;
+            }
+
+            if (activeRelease && plan.base === activeRelease && plan.action === "create") {
+              try {
+                const mergeResp = await github.rest.repos.merge({
+                  owner,
+                  repo,
+                  base: activeRelease,
+                  head: "develop",
+                  commit_message: `chore(release): merge develop into ${activeRelease}`,
+                });
+                if (mergeResp.status === 201) {
+                  await github.rest.actions.createWorkflowDispatch({
+                    owner,
+                    repo,
+                    workflow_id: "cd-pipeline.yml",
+                    ref: activeRelease,
+                  });
+                }
+                core.info(`Accumulated develop into existing ${activeRelease}; keeping single release -> main PR.`);
+                return;
+              } catch (err) {
+                if (err.status !== 409) {
+                  throw err;
+                }
+                core.warning(`Merge conflict accumulating develop into ${activeRelease}; falling back to PR.`);
+              }
             }
 
             if (plan.create_base_from_ref) {

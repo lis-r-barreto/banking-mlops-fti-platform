@@ -702,6 +702,14 @@ def test_cd_pipeline_workflow_mlops_level2_environments_and_artifact_progression
     )
     assert "main-to-develop" in backmerge_text
 
+    open_release_job = jobs["open-release-pr"]
+    assert open_release_job["permissions"]["actions"] == "write"
+    open_release_text = "\n".join(
+        str(step.get("with", {}).get("script", "")) for step in open_release_job["steps"]
+    )
+    assert "repos.merge" in open_release_text
+    assert "createWorkflowDispatch" in open_release_text
+
 
 def test_plan_feature_to_develop_pr_does_not_abort_on_historical_non_conventional_commits() -> None:
     plan = plan_feature_to_develop_pr(
