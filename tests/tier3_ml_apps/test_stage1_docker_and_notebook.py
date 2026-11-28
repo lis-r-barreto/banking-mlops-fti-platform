@@ -526,18 +526,23 @@ def test_stage1_dvc_config_tracks_params_and_parquet_lineage_without_cloud_secre
         "feature_repo/data/credit_applications.parquet",
     }
     assert expected_parquets.issubset(set(ingest_outs))
-    assert "features" in stages["feature_ingest"]["params"]
+    assert "features.data_source" in stages["feature_ingest"]["params"]
+    assert "features.num_customers" in stages["feature_ingest"]["params"]
+    assert "features.seed" in stages["feature_ingest"]["params"]
 
     train_deps = set(stages["train_credit_risk"]["deps"])
     assert expected_parquets.issubset(train_deps)
     assert "configs/credit_risk.yaml" in train_deps
     assert "credit_risk.training" in stages["train_credit_risk"]["params"]
-    assert "credit_risk.validation_gate" in stages["train_credit_risk"]["params"]
+    assert "${credit_risk.training.test_size}" in stages["train_credit_risk"]["cmd"]
+    assert "${credit_risk.training.random_state}" in stages["train_credit_risk"]["cmd"]
+    assert "${credit_risk.training.num_boost_round}" in stages["train_credit_risk"]["cmd"]
 
     score_deps = set(stages["score_credit_risk_batch"]["deps"])
     assert expected_parquets.issubset(score_deps)
     assert "configs/credit_risk.yaml" in score_deps
-    assert "credit_risk.inference" in stages["score_credit_risk_batch"]["params"]
+    assert "credit_risk.inference.output_dir" in stages["score_credit_risk_batch"]["params"]
+    assert "${credit_risk.inference.output_dir}" in stages["score_credit_risk_batch"]["cmd"]
 
     dvc_text = dvc_yaml_path.read_text(encoding="utf-8") + params_path.read_text(encoding="utf-8")
     for prefix in _CLOUD_SECRET_PREFIXES:
