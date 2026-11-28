@@ -569,3 +569,136 @@ def test_plan_develop_to_release_pr_bumps_past_released_main_commits_when_branch
     assert plan.base == "release/v0.3.0"
     assert plan.title == "chore(release): prepare release v0.3.0"
     assert plan.create_base_from_ref == "main"
+
+
+def test_plan_develop_to_release_pr_reuses_release_branch_with_open_promotion_pr() -> None:
+    plan = plan_develop_to_release_pr(
+        latest_main_tag="v0.3.0",
+        commits_since_main=[
+            "fix(notebook): resolve project root when running from notebooks dir",
+            "fix(notebook): reapply project root resolution in cell 1",
+        ],
+        existing_release_branches=["release/v0.1.0", "release/v0.2.0", "release/v0.3.1"],
+        merged_release_branches=["release/v0.1.0", "release/v0.2.0", "release/v0.3.1"],
+        commits_since_release=["fix(notebook): reapply project root resolution in cell 1"],
+        open_prs=[
+            OpenPullRequest(
+                number=39,
+                head="develop",
+                base="release/v0.3.1",
+                title="chore(release): prepare release v0.3.1",
+                body="",
+            )
+        ],
+    )
+
+    assert plan.action == "update"
+    assert plan.head == "develop"
+    assert plan.base == "release/v0.3.1"
+    assert plan.create_base_from_ref is None
+    assert plan.auto_merge is False
+
+
+def test_plan_develop_to_release_pr_treats_merged_branch_without_open_pr_as_released() -> None:
+    plan = plan_develop_to_release_pr(
+        latest_main_tag="v0.3.0",
+        commits_since_main=["fix(notebook): resolve project root when running from notebooks dir"],
+        existing_release_branches=["release/v0.3.1"],
+        merged_release_branches=["release/v0.3.1"],
+        open_prs=[],
+    )
+
+    assert plan.action == "create"
+    assert plan.base == "release/v0.3.2"
+    assert plan.create_base_from_ref == "main"
+
+
+def test_plan_develop_to_release_pr_noop_for_active_release_without_new_commits() -> None:
+    plan = plan_develop_to_release_pr(
+        latest_main_tag="v0.3.0",
+        commits_since_main=["fix(notebook): resolve project root when running from notebooks dir"],
+        existing_release_branches=["release/v0.3.1"],
+        merged_release_branches=["release/v0.3.1"],
+        commits_since_release=[],
+        open_prs=[
+            OpenPullRequest(
+                number=39,
+                head="develop",
+                base="release/v0.3.1",
+                title="chore(release): prepare release v0.3.1",
+                body="",
+            )
+        ],
+    )
+
+    assert plan.action == "noop"
+    assert plan.base == "release/v0.3.1"
+    assert plan.auto_merge is False
+
+
+def test_cli_plan_promotion_reuses_release_branch_with_open_promotion_pr(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from banking_fti.governance.cli import main
+
+    open_prs = json.dumps(
+        [
+            {
+                "number": 39,
+                "head": {"ref": "develop"},
+                "base": {"ref": "release/v0.3.1"},
+                "title": "chore(release): prepare release v0.3.1",
+                "body": None,
+            }
+        ]
+    )
+    exit_code = main(
+        [
+            "plan-promotion",
+            "--stage",
+            "develop-to-release",
+            "--latest-tag",
+            "v0.3.0",
+            "--message",
+            "fix(notebook): reapply project root resolution in cell 1",
+            "--existing-release-branches-json",
+            '["release/v0.1.0", "release/v0.2.0", "release/v0.3.1"]',
+            "--merged-release-branches-json",
+            '["release/v0.1.0", "release/v0.2.0", "release/v0.3.1"]',
+            "--open-prs-json",
+            open_prs,
+        ]
+    )
+
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["base"] == "release/v0.3.1"
+    assert payload["create_base_from_ref"] is None
+    assert payload["auto_merge"] is False
+
+
+def test_plan_develop_to_release_pr_ignores_release_commit_on_main_for_open_promotion_pr() -> None:
+    plan = plan_develop_to_release_pr(
+        latest_main_tag="v0.3.0",
+        commits_since_main=["fix(notebook): resolve project root when running from notebooks dir"],
+        existing_release_branches=["release/v0.3.1"],
+        merged_release_branches=["release/v0.3.1"],
+        commits_since_release=["fix(notebook): reapply project root resolution in cell 1"],
+        main_commit_messages=[
+            "Merge pull request #38 from lis-r-barreto/release/v0.3.1\n\n"
+            "chore(release): release v0.3.1"
+        ],
+        open_prs=[
+            OpenPullRequest(
+                number=39,
+                head="develop",
+                base="release/v0.3.1",
+                title="chore(release): prepare release v0.3.1",
+                body="",
+            )
+        ],
+    )
+
+    assert plan.base == "release/v0.3.1"
+    assert plan.create_base_from_ref is None
+    assert plan.auto_merge is False
