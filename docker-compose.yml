@@ -19,7 +19,9 @@ services:
     depends_on:
       feast:
         condition: service_completed_successfully
-    environment: *feast-env
+    environment:
+      <<: *feast-env
+      FEATURE_DATA_SOURCE: ${FEATURE_DATA_SOURCE:-simulator}
     volumes:
       - ./data/raw:/app/data/raw:ro
       - feast_data:/app/feature_repo/data
