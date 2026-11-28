@@ -16,6 +16,7 @@ from banking_fti.governance.gitflow import (
     parse_conventional_commit,
     plan_develop_to_release_pr,
     plan_feature_to_develop_pr,
+    plan_main_to_develop_pr,
     plan_release_to_main_pr,
     validate_branch_name,
     validate_commit_messages,
@@ -131,6 +132,12 @@ def _run_plan_promotion(args: argparse.Namespace) -> int:
                 merged_release_branches=merged_releases,
                 main_commit_messages=main_commits,
             )
+        elif args.stage == "main-to-develop":
+            messages = _collect_messages(args.commit_range, args.message)
+            action = plan_main_to_develop_pr(
+                commits_ahead=messages,
+                open_prs=open_prs,
+            )
         else:
             if not args.release_branch:
                 raise ValueError("--release-branch is required for release-to-main.")
@@ -185,7 +192,7 @@ def _build_parser() -> argparse.ArgumentParser:
     promo_parser.add_argument(
         "--stage",
         required=True,
-        choices=["feature-to-develop", "develop-to-release", "release-to-main"],
+        choices=["feature-to-develop", "develop-to-release", "release-to-main", "main-to-develop"],
     )
     promo_parser.add_argument("--feature-branch", default=None)
     promo_parser.add_argument("--release-branch", default=None)

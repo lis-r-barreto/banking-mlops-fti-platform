@@ -14,6 +14,7 @@ from banking_fti.governance.gitflow import (
     parse_conventional_commit,
     plan_develop_to_release_pr,
     plan_feature_to_develop_pr,
+    plan_main_to_develop_pr,
     plan_release_to_main_pr,
     validate_branch_name,
     validate_commit_messages,
@@ -569,3 +570,156 @@ def test_plan_develop_to_release_pr_bumps_past_released_main_commits_when_branch
     assert plan.base == "release/v0.3.0"
     assert plan.title == "chore(release): prepare release v0.3.0"
     assert plan.create_base_from_ref == "main"
+
+
+def test_plan_main_to_develop_pr_and_cli_backmerge(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from banking_fti.governance.cli import main
+
+    noop_plan = plan_main_to_develop_pr(commits_ahead=[], open_prs=[])
+    assert noop_plan.action == "noop"
+    assert noop_plan.auto_merge is False
+
+    create_plan = plan_main_to_develop_pr(
+        commits_ahead=["chore(release): release v0.3.0"],
+        open_prs=[],
+    )
+    assert create_plan.action == "create"
+    assert create_plan.head == "main"
+    assert create_plan.base == "develop"
+    assert create_plan.title == "chore(gitflow): back-merge main into develop"
+    assert create_plan.auto_merge is False
+
+    existing_pr = OpenPullRequest(
+        number=42,
+        head="main",
+        base="develop",
+        title=create_plan.title,
+        body=create_plan.body,
+    )
+    idempotent_plan = plan_main_to_develop_pr(
+        commits_ahead=["chore(release): release v0.3.0"],
+        open_prs=[existing_pr],
+    )
+    assert idempotent_plan.action == "noop"
+
+    capsys.readouterr()
+    exit_code = main(
+        [
+            "plan-promotion",
+            "--stage",
+            "main-to-develop",
+            "--message",
+            "chore(release): release v0.3.0",
+            "--open-prs-json",
+            "[]",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["action"] == "create"
+    assert payload["head"] == "main"
+    assert payload["base"] == "develop"
+
+
+def test_ci_workflow_least_privilege_and_decoupled_pr_lint() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load((repo_root / ".github" / "workflows" / "ci.yml").read_text("utf-8"))
+
+    triggers = workflow[True]
+    assert "schedule" not in triggers
+    assert triggers["push"]["branches"] == ["feature/**"]
+    assert triggers["pull_request"]["branches"] == ["develop"]
+    assert workflow.get("permissions") == {"contents": "read"}
+
+    jobs = workflow["jobs"]
+    assert jobs["governance-and-quality"]["permissions"] == {"contents": "read"}
+    assert jobs["open-develop-pr"]["permissions"] == {
+        "contents": "read",
+        "pull-requests": "write",
+    }
+
+    assert "pr-commit-lint" in jobs
+    pr_lint = jobs["pr-commit-lint"]
+    assert pr_lint["if"] == "github.event_name == 'pull_request'"
+    assert pr_lint["permissions"] == {"contents": "read"}
+    pr_lint_text = "\n".join(str(step.get("run", "")) for step in pr_lint["steps"])
+    assert "validate-commits" in pr_lint_text
+    assert "--pr-title" in pr_lint_text
+
+    open_pr_text = "\n".join(
+        str(step.get("run", "")) + "\n" + str(step.get("with", {}).get("script", ""))
+        for step in jobs["open-develop-pr"]["steps"]
+    )
+    assert "validate-commits" not in open_pr_text
+
+
+def test_cd_pipeline_workflow_mlops_level2_environments_and_artifact_progression() -> None:
+    repo_root = Path(__file__).resolve().parents[2]
+    workflow = yaml.safe_load(
+        (repo_root / ".github" / "workflows" / "cd-pipeline.yml").read_text("utf-8")
+    )
+
+    triggers = workflow[True]
+    assert "schedule" not in triggers
+    assert workflow.get("permissions") == {"contents": "read"}
+
+    jobs = workflow["jobs"]
+
+    dev_job = jobs["dev-validate"]
+    assert dev_job["environment"] == "dev"
+    assert dev_job["permissions"] == {"contents": "read", "packages": "write"}
+    dev_text = "\n".join(str(step.get("run", "")) for step in dev_job["steps"])
+    assert "make check" not in dev_text
+    assert "docker compose" in dev_text
+    assert "serve-batch" in dev_text
+
+    hom_job = jobs["hom-validate"]
+    assert hom_job["environment"] == "hom"
+    assert hom_job["permissions"] == {"contents": "read", "packages": "write"}
+    hom_text = "\n".join(str(step.get("run", "")) for step in hom_job["steps"])
+    assert "make check" not in hom_text
+    assert "imagetools create" in hom_text
+    assert "rc-" in hom_text
+    assert "@challenger" in hom_text
+
+    tag_job = jobs["tag-release"]
+    assert tag_job["environment"] == "prd"
+    assert tag_job["permissions"] == {"contents": "write", "packages": "write"}
+    tag_text = "\n".join(
+        str(step.get("run", "")) + "\n" + str(step.get("with", {}).get("script", ""))
+        for step in tag_job["steps"]
+    )
+    assert "imagetools create" in tag_text
+    assert "createRelease" in tag_text
+    assert "feast" in tag_text
+
+    backmerge_job = jobs["open-backmerge-pr"]
+    assert backmerge_job["permissions"] == {"contents": "read", "pull-requests": "write"}
+    backmerge_text = "\n".join(
+        str(step.get("with", {}).get("script", "")) for step in backmerge_job["steps"]
+    )
+    assert "main-to-develop" in backmerge_text
+
+    open_release_job = jobs["open-release-pr"]
+    assert open_release_job["permissions"]["actions"] == "write"
+    open_release_text = "\n".join(
+        str(step.get("with", {}).get("script", "")) for step in open_release_job["steps"]
+    )
+    assert "repos.merge" in open_release_text
+    assert "createWorkflowDispatch" in open_release_text
+
+
+def test_plan_feature_to_develop_pr_does_not_abort_on_historical_non_conventional_commits() -> None:
+    plan = plan_feature_to_develop_pr(
+        feature_branch="feature/05b-06-cicd-hardening",
+        commit_messages=[
+            "WIP checkpoint without conventional header",
+            "feat(ci): harden workflows",
+        ],
+        open_prs=[],
+    )
+    assert plan.action == "create"
+    assert plan.title == "feat: merge feature 05b-06-cicd-hardening into develop"
+    assert plan.auto_merge is False
