@@ -483,6 +483,21 @@ def test_plan_main_to_develop_pr_and_cli_backmerge(
     assert payload["base"] == "develop"
 
 
+def test_plan_main_to_develop_pr_noop_when_only_merge_commits() -> None:
+    plan = plan_main_to_develop_pr(
+        commits_ahead=[
+            "Merge pull request #34 from lis-r-barreto/develop",
+            "Merge branch 'develop' into feature/06b-lean-3-container-fti",
+            "Merge remote-tracking branch 'origin/main'",
+        ],
+        open_prs=[],
+    )
+
+    assert plan.action == "noop"
+    assert plan.auto_merge is False
+    assert "release-only" in plan.body
+
+
 def test_plan_develop_to_release_pr_returns_noop_when_no_commits_ahead_of_open_release() -> None:
     action = plan_develop_to_release_pr(
         latest_main_tag=None,
