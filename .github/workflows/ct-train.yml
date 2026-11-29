@@ -1,0 +1,260 @@
+name: Continuous Training (ct-train)
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Target model to train"
+        required: false
+        type: choice
+        options:
+          - credit_risk_batch
+        default: credit_risk_batch
+      compute_backend:
+        description: "Compute backend (auto | colab_gpu | cpu)"
+        required: false
+        type: choice
+        options:
+          - auto
+          - colab_gpu
+          - cpu
+        default: auto
+      mlflow_environment:
+        description: "Target MLflow registry environment"
+        required: false
+        type: choice
+        options:
+          - prd
+          - hom
+          - local
+        default: prd
+      num_boost_round:
+        description: "Number of boosting rounds"
+        required: false
+        type: string
+        default: "100"
+  push:
+    branches:
+      - develop
+      - main
+    paths:
+      - "configs/**"
+      - "feature_repo/**"
+      - "src/banking_fti/features/**"
+      - "src/banking_fti/training/**"
+      - "params.yaml"
+      - "dvc.yaml"
+  repository_dispatch:
+    types:
+      - new_features_ready
+      - drift_detected
+  # Recurring cron schedules are disabled by default to prevent unattended credential-expiry rot.
+  # schedule:
+  #   - cron: "0 2 * * *"
+
+concurrency:
+  group: ct-train-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  continuous-train:
+    name: Train credit_risk_batch (Colab GPU / CPU Parity), Gate & Promote
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Sync feature and training dependencies
+        run: uv sync --frozen --extra feature --extra train
+
+      - name: Pull DVC Offline Parquet from DagsHub (or bootstrap locally)
+        env:
+          DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          PULLED="false"
+          if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ] && [ -f dvc.lock ]; then
+            uv run --with dvc dvc remote add -f origin "https://dagshub.com/${GITHUB_REPOSITORY}.dvc"
+            uv run --with dvc dvc remote modify origin --local auth basic
+            uv run --with dvc dvc remote modify origin --local user "$DAGSHUB_USER"
+            uv run --with dvc dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+            if uv run --with dvc dvc pull -r origin; then
+              PULLED="true"
+            fi
+          fi
+          if [ "$PULLED" != "true" ] || [ ! -f feature_repo/data/credit_applications.parquet ]; then
+            echo "Bootstrapping Offline Parquet via FeaturePipeline for CT parity..."
+            uv run feast -c feature_repo apply
+            uv run python -m banking_fti.features.pipeline \
+              --repo-path feature_repo \
+              --data-dir feature_repo/data \
+              --data-source simulator \
+              --incremental-batches 1
+          fi
+
+      - name: Resolve compute backend (Colab GPU vs CPU fallback)
+        id: mode
+        env:
+          REQUESTED_BACKEND: ${{ inputs.compute_backend || 'auto' }}
+          HAS_COLAB_TOKEN: ${{ secrets.COLAB_TOKEN_JSON != '' }}
+        run: |
+          if [ "$REQUESTED_BACKEND" = "colab_gpu" ] && [ "$HAS_COLAB_TOKEN" != "true" ]; then
+            echo "COLAB_TOKEN_JSON secret is required when compute_backend=colab_gpu." >&2
+            exit 1
+          fi
+          if [ "$REQUESTED_BACKEND" != "cpu" ] && [ "$HAS_COLAB_TOKEN" = "true" ]; then
+            echo "use_colab=true" >> "$GITHUB_OUTPUT"
+            echo "compute_backend=colab_gpu" >> "$GITHUB_OUTPUT"
+            echo "executor=google_colab_cli" >> "$GITHUB_OUTPUT"
+          else
+            echo "use_colab=false" >> "$GITHUB_OUTPUT"
+            echo "compute_backend=cpu" >> "$GITHUB_OUTPUT"
+            echo "executor=github_actions_cpu" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Run headless GPU training on Google Colab via google-colab-cli
+        if: steps.mode.outputs.use_colab == 'true'
+        env:
+          COLAB_TOKEN_JSON: ${{ secrets.COLAB_TOKEN_JSON }}
+          COLAB_GPU_TYPE: T4
+          COLAB_SESSION_NAME: ct-${{ github.run_id }}-${{ github.run_attempt }}
+          DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+          MLFLOW_ENVIRONMENT: ${{ inputs.mlflow_environment || 'prd' }}
+          NUM_BOOST_ROUND: ${{ inputs.num_boost_round || '100' }}
+          TARGET_MODEL: ${{ inputs.model || github.event.client_payload.model_name || 'credit_risk_batch' }}
+          TRIGGER_EVENT: ${{ github.event.action || github.event_name }}
+        run: |
+          uv tool install google-colab-cli
+          export PATH="$HOME/.local/bin:$PATH"
+          printf '%s' "$COLAB_TOKEN_JSON" > "${{ runner.temp }}/colab_token.json"
+          chmod 600 "${{ runner.temp }}/colab_token.json"
+          export GOOGLE_APPLICATION_CREDENTIALS="${{ runner.temp }}/colab_token.json"
+
+          colab new -s "$COLAB_SESSION_NAME" --gpu "$COLAB_GPU_TYPE"
+          colab upload -s "$COLAB_SESSION_NAME" . /content/repo
+
+          TRACKING_URI=""
+          if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ]; then
+            TRACKING_URI="https://dagshub.com/${GITHUB_REPOSITORY}.mlflow"
+          else
+            TRACKING_URI="sqlite:////content/repo/mlflow_ct.db"
+          fi
+
+          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "google_colab", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))')
+
+          colab exec -s "$COLAB_SESSION_NAME" -- \
+            "cd /content/repo && pip install -q uv && uv sync --frozen --extra feature --extra train && \
+            MLFLOW_TRACKING_USERNAME='$DAGSHUB_USER' MLFLOW_TRACKING_PASSWORD='$DAGSHUB_TOKEN' \
+            uv run python -m banking_fti.training.pipeline \
+              --repo-path feature_repo \
+              --data-dir feature_repo/data \
+              --artifact-dir artifacts/models \
+              --model '$TARGET_MODEL' \
+              --num-boost-round '$NUM_BOOST_ROUND' \
+              --compute-backend colab_gpu \
+              --executor google_colab_cli \
+              --colab-gpu-type '$COLAB_GPU_TYPE' \
+              --colab-session-name '$COLAB_SESSION_NAME' \
+              --colab-runtime-id 'colab-$COLAB_SESSION_NAME' \
+              --cloud-metadata-json '$CLOUD_META' \
+              --mlflow-tracking-uri '$TRACKING_URI' \
+              --mlflow-experiment banking_fti \
+              --mlflow-environment '$MLFLOW_ENVIRONMENT' \
+              --require-promotion > /content/repo/train_result.json"
+
+          colab download -s "$COLAB_SESSION_NAME" /content/repo/train_result.json ./train_result.json
+          cat train_result.json
+
+      - name: Teardown Google Colab runtime
+        if: always() && steps.mode.outputs.use_colab == 'true'
+        env:
+          COLAB_SESSION_NAME: ct-${{ github.run_id }}-${{ github.run_attempt }}
+          GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/colab_token.json
+        run: |
+          export PATH="$HOME/.local/bin:$PATH"
+          colab stop -s "$COLAB_SESSION_NAME" || true
+          rm -f "${{ runner.temp }}/colab_token.json"
+
+      - name: Run local CPU fallback training (exact pipeline.py parity)
+        if: steps.mode.outputs.use_colab != 'true'
+        env:
+          DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USER }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+          MLFLOW_DISABLE_AGENT_HINT: "1"
+          MLFLOW_ENVIRONMENT: ${{ inputs.mlflow_environment || 'prd' }}
+          NUM_BOOST_ROUND: ${{ inputs.num_boost_round || '100' }}
+          TARGET_MODEL: ${{ inputs.model || github.event.client_payload.model_name || 'credit_risk_batch' }}
+          TRIGGER_EVENT: ${{ github.event.action || github.event_name }}
+        run: |
+          if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ]; then
+            TRACKING_URI="https://dagshub.com/${GITHUB_REPOSITORY}.mlflow"
+          else
+            TRACKING_URI="sqlite:///mlflow_ct.db"
+          fi
+          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))'
+
+          uv run python -m banking_fti.training.pipeline \
+            --repo-path feature_repo \
+            --data-dir feature_repo/data \
+            --artifact-dir artifacts/models \
+            --model "$TARGET_MODEL" \
+            --num-boost-round "$NUM_BOOST_ROUND" \
+            --compute-backend cpu \
+            --executor github_actions_cpu \
+            --cloud-metadata-json "$CLOUD_META" \
+            --mlflow-tracking-uri "$TRACKING_URI" \
+            --mlflow-experiment banking_fti \
+            --mlflow-environment "$MLFLOW_ENVIRONMENT" \
+            --require-promotion | tee train_result.json
+
+      - name: Upload CT training result and model artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ct-train-${{ github.run_number }}
+          path: |
+            train_result.json
+            artifacts/models
+          retention-days: 14
+
+      - name: Dispatch cd-model.yml upon @champion promotion
+        uses: actions/github-script@v7
+        with:
+          github-token: ${{ secrets.GH_DISPATCH_TOKEN || github.token }}
+          script: |
+            const fs = require("node:fs");
+            const { owner, repo } = context.repo;
+            const result = JSON.parse(fs.readFileSync("train_result.json", "utf8"));
+
+            if (!result.promoted) {
+              core.info("Model was not promoted to @champion; skipping cd-model.yml dispatch.");
+              return;
+            }
+
+            await github.rest.repos.createDispatchEvent({
+              owner,
+              repo,
+              event_type: "model_promoted",
+              client_payload: {
+                model_name: result.model_name,
+                champion_version: result.champion_version,
+                challenger_version: result.challenger_version,
+                previous_version: result.previous_version,
+                dataset_sha256: result.dataset_sha256,
+                target_workflow: "cd-model.yml",
+                source_workflow: "ct-train.yml",
+                git_sha: context.sha,
+              },
+            });
+            core.info(`Dispatched model_promoted for ${result.model_name} v${result.champion_version}`);
