@@ -432,6 +432,57 @@ def test_plan_feature_to_develop_pr_returns_noop_when_no_commits_ahead() -> None
     assert action.auto_merge is False
 
 
+def test_plan_main_to_develop_pr_and_cli_backmerge(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    from banking_fti.governance.cli import main
+
+    noop_plan = plan_main_to_develop_pr(commits_ahead=[], open_prs=[])
+    assert noop_plan.action == "noop"
+    assert noop_plan.auto_merge is False
+
+    create_plan = plan_main_to_develop_pr(
+        commits_ahead=["chore(release): release v0.3.0"],
+        open_prs=[],
+    )
+    assert create_plan.action == "create"
+    assert create_plan.head == "main"
+    assert create_plan.base == "develop"
+    assert create_plan.title == "chore(gitflow): back-merge main into develop"
+    assert create_plan.auto_merge is False
+
+    existing_pr = OpenPullRequest(
+        number=42,
+        head="main",
+        base="develop",
+        title=create_plan.title,
+        body=create_plan.body,
+    )
+    idempotent_plan = plan_main_to_develop_pr(
+        commits_ahead=["chore(release): release v0.3.0"],
+        open_prs=[existing_pr],
+    )
+    assert idempotent_plan.action == "noop"
+
+    capsys.readouterr()
+    exit_code = main(
+        [
+            "plan-promotion",
+            "--stage",
+            "main-to-develop",
+            "--message",
+            "chore(release): release v0.3.0",
+            "--open-prs-json",
+            "[]",
+        ]
+    )
+    assert exit_code == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["action"] == "create"
+    assert payload["head"] == "main"
+    assert payload["base"] == "develop"
+
+
 def test_plan_develop_to_release_pr_returns_noop_when_no_commits_ahead_of_open_release() -> None:
     action = plan_develop_to_release_pr(
         latest_main_tag=None,
