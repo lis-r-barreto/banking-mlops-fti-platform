@@ -14,6 +14,7 @@ from banking_fti.governance.gitflow import (
     parse_conventional_commit,
     plan_develop_to_release_pr,
     plan_feature_to_develop_pr,
+    plan_main_to_develop_pr,
     plan_release_to_main_pr,
     validate_branch_name,
     validate_commit_messages,
