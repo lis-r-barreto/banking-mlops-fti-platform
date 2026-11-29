@@ -15,4 +15,4 @@ COPY feature_repo ./feature_repo
 
 RUN uv sync --frozen --no-dev --extra feature
 
-CMD ["python", "-m", "banking_fti.features.pipeline", "--repo-path", "/app/feature_repo", "--data-dir", "/app/feature_repo/data"]
+CMD ["sh", "-c", "feast -c /app/feature_repo apply && python -m banking_fti.features.pipeline --repo-path /app/feature_repo --data-dir /app/feature_repo/data"]

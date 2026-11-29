@@ -361,6 +361,26 @@ def _resolve_pr_action(
     )
 
 
+def _collect_non_merge_commits(commit_messages: Sequence[str]) -> list[str]:
+    """Filter out empty strings and git merge commits while preserving order."""
+    return [
+        msg.strip()
+        for msg in commit_messages
+        if msg.strip() and not MERGE_HEADER_RE.match(msg.strip().splitlines()[0].strip())
+    ]
+
+
+def _parse_commits_best_effort(commit_messages: Sequence[str]) -> list[ConventionalCommit]:
+    """Parse conventional commits without failing on historical non-conforming messages."""
+    parsed: list[ConventionalCommit] = []
+    for msg in commit_messages:
+        try:
+            parsed.append(parse_conventional_commit(msg))
+        except ValueError:
+            continue
+    return parsed
+
+
 def plan_feature_to_develop_pr(
     feature_branch: str,
     commit_messages: Sequence[str],
@@ -371,8 +391,8 @@ def plan_feature_to_develop_pr(
     if not branch_check.valid:
         raise ValueError(branch_check.reason)
 
-    parsed_commits = validate_commit_messages(commit_messages, ignore_merges=True)
-    if not parsed_commits:
+    non_merge_commits = _collect_non_merge_commits(commit_messages)
+    if not non_merge_commits:
         return PromotionAction(
             action="noop",
             head=feature_branch,
@@ -382,15 +402,16 @@ def plan_feature_to_develop_pr(
             auto_merge=False,
         )
 
+    parsed_commits = _parse_commits_best_effort(non_merge_commits)
     slug = feature_branch.removeprefix("feature/")
-    if len(parsed_commits) == 1:
+    if len(non_merge_commits) == 1 and len(parsed_commits) == 1:
         only = parsed_commits[0]
         scope_part = f"({only.scope})" if only.scope else ""
         bang = "!" if only.breaking else ""
         title = f"{only.commit_type}{scope_part}{bang}: {only.description}"
     else:
         has_feat = any(commit.commit_type == "feat" for commit in parsed_commits)
-        pr_type = "feat" if has_feat else parsed_commits[0].commit_type
+        pr_type = "feat" if (has_feat or not parsed_commits) else parsed_commits[0].commit_type
         title = f"{pr_type}: merge feature {slug} into develop"
 
     if len(title) > MAX_HEADER_LENGTH:
@@ -444,15 +465,22 @@ def plan_develop_to_release_pr(
             auto_merge=False,
         )
 
-    merged_set = {b for b in merged_release_branches if RELEASE_BRANCH_RE.fullmatch(b)}
+    open_promotion_release_branches = {
+        pr.base for pr in open_prs if pr.head == "develop" and RELEASE_BRANCH_RE.fullmatch(pr.base)
+    }
+    effectively_released_branches = {
+        branch
+        for branch in merged_release_branches
+        if RELEASE_BRANCH_RE.fullmatch(branch) and branch not in open_promotion_release_branches
+    }
     released_versions: list[SemVer] = []
     if latest_main_tag:
         released_versions.append(SemVer.parse(latest_main_tag))
-    for merged_branch in merged_set:
+    for merged_branch in effectively_released_branches:
         released_versions.append(SemVer.parse(merged_branch.removeprefix("release/")))
     for main_msg in main_commit_messages:
         extracted = extract_release_version_from_commit(main_msg)
-        if extracted is not None:
+        if extracted is not None and f"release/{extracted}" not in open_promotion_release_branches:
             released_versions.append(SemVer.parse(extracted))
     effective_released = max(released_versions) if released_versions else None
 
@@ -461,7 +489,7 @@ def plan_develop_to_release_pr(
             b
             for b in existing_release_branches
             if RELEASE_BRANCH_RE.fullmatch(b)
-            and b not in merged_set
+            and b not in effectively_released_branches
             and (
                 effective_released is None
                 or SemVer.parse(b.removeprefix("release/")) > effective_released
@@ -527,6 +555,35 @@ def plan_release_to_main_pr(
     return _resolve_pr_action(
         head=release_branch,
         base="main",
+        title=title,
+        body=body,
+        open_prs=open_prs,
+    )
+
+
+def plan_main_to_develop_pr(
+    commits_ahead: Sequence[str],
+    open_prs: Sequence[OpenPullRequest],
+) -> PromotionAction:
+    """Plan an idempotent `main -> develop` back-merge PR when release-only commits diverged."""
+    if not _collect_non_merge_commits(commits_ahead):
+        return PromotionAction(
+            action="noop",
+            head="main",
+            base="develop",
+            title="",
+            body="No release-only commits on `main` ahead of `develop`; back-merge not needed.",
+            auto_merge=False,
+        )
+
+    title = "chore(gitflow): back-merge main into develop"
+    body = (
+        "Automated back-merge PR from `main` to `develop` after production release.\n\n"
+        "Manual review and manual merge into `develop` are mandatory."
+    )
+    return _resolve_pr_action(
+        head="main",
+        base="develop",
         title=title,
         body=body,
         open_prs=open_prs,

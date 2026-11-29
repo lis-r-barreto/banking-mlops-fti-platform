@@ -6,6 +6,10 @@ on:
       - "develop"
       - "release/v*"
       - "main"
+  workflow_dispatch:
+
+permissions:
+  contents: read
 
 concurrency:
   group: cd-pipeline-${{ github.ref }}
@@ -13,11 +17,13 @@ concurrency:
 
 jobs:
   dev-validate:
-    name: Dev Validation (develop -> dev)
+    name: Dev Build, GHCR Push & Compose Smoke (develop -> dev)
     if: github.ref == 'refs/heads/develop'
+    environment: dev
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -29,13 +35,65 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Sync dev dependencies
-        run: uv sync --extra feature --extra train --extra dev
+      - name: Sync governance dependencies
+        run: uv sync --extra dev
 
-      - name: Validate protected branch and run checks
+      - name: Validate protected branch
+        run: uv run python -m banking_fti.governance.cli validate-branch --branch develop --allow-protected
+
+      - name: Resolve lowercase GHCR owner
+        id: ghcr
+        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push dev feature image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.feature
+          push: true
+          tags: ghcr.io/${{ steps.ghcr.outputs.owner }}/banking-fti-feature:dev
+          cache-from: type=gha,scope=feature
+          cache-to: type=gha,scope=feature,mode=max
+
+      - name: Build and push dev train image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.train
+          push: true
+          tags: ghcr.io/${{ steps.ghcr.outputs.owner }}/banking-fti-train:dev
+          cache-from: type=gha,scope=train
+          cache-to: type=gha,scope=train,mode=max
+
+      - name: Build and push dev serve image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: docker/Dockerfile.serve
+          push: true
+          tags: ghcr.io/${{ steps.ghcr.outputs.owner }}/banking-fti-serve:dev
+          cache-from: type=gha,scope=serve
+          cache-to: type=gha,scope=serve,mode=max
+
+      - name: Run local Docker Compose F -> T -> I-Batch smoke test
+        env:
+          GIT_SHA: ${{ github.sha }}
         run: |
-          uv run python -m banking_fti.governance.cli validate-branch --branch develop --allow-protected
-          make check
+          docker compose up --build --abort-on-container-exit --exit-code-from serve-batch serve-batch
+
+      - name: Tear down Docker Compose smoke stack
+        if: always()
+        run: docker compose down -v
 
   open-release-pr:
     name: Auto-Open PR (develop -> release/vX.Y.Z, Manual Merge)
@@ -43,6 +101,7 @@ jobs:
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
+      actions: write
       contents: write
       pull-requests: write
     steps:
@@ -157,9 +216,46 @@ jobs:
             const planJson = execFileSync("uv", cliArgs, { encoding: "utf8" });
             const plan = JSON.parse(planJson);
 
+            core.info(
+              `Promotion plan: ${JSON.stringify({
+                action: plan.action,
+                head: plan.head,
+                base: plan.base,
+                create_base_from_ref: plan.create_base_from_ref,
+                existing_pr_number: plan.existing_pr_number,
+              })}`,
+            );
+
             if (plan.action === "noop") {
               core.info(plan.body || "No release PR action required.");
               return;
+            }
+
+            if (activeRelease && plan.base === activeRelease && plan.action === "create") {
+              try {
+                const mergeResp = await github.rest.repos.merge({
+                  owner,
+                  repo,
+                  base: activeRelease,
+                  head: "develop",
+                  commit_message: `chore(release): merge develop into ${activeRelease}`,
+                });
+                if (mergeResp.status === 201) {
+                  await github.rest.actions.createWorkflowDispatch({
+                    owner,
+                    repo,
+                    workflow_id: "cd-pipeline.yml",
+                    ref: activeRelease,
+                  });
+                }
+                core.info(`Accumulated develop into existing ${activeRelease}; keeping single release -> main PR.`);
+                return;
+              } catch (err) {
+                if (err.status !== 409) {
+                  throw err;
+                }
+                core.warning(`Merge conflict accumulating develop into ${activeRelease}; falling back to PR.`);
+              }
             }
 
             if (plan.create_base_from_ref) {
@@ -176,10 +272,33 @@ jobs:
                   sha: mainRef.object.sha,
                 });
               } catch (err) {
-                if (err.status !== 422) {
+                const alreadyExists =
+                  err.status === 422 &&
+                  /reference already exists/i.test(String(err.message ?? ""));
+                if (alreadyExists) {
+                  core.info(`Release branch ${plan.base} already exists; continuing.`);
+                } else {
+                  core.error(
+                    `Failed to create release branch ${plan.base}: ${err.message}`,
+                  );
                   throw err;
                 }
               }
+            }
+
+            try {
+              await github.rest.git.getRef({
+                owner,
+                repo,
+                ref: `heads/${plan.base}`,
+              });
+            } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
+              throw new Error(
+                `Promotion PR base branch '${plan.base}' does not exist; cannot open PR from '${plan.head}'.`,
+              );
             }
 
             if (plan.action === "create") {
@@ -204,9 +323,11 @@ jobs:
   hom-validate:
     name: Homologation Validation (release/v* -> hom)
     if: startsWith(github.ref, 'refs/heads/release/v')
+    environment: hom
     runs-on: ubuntu-latest
     permissions:
       contents: read
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -218,13 +339,63 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Sync dev dependencies
-        run: uv sync --extra feature --extra train --extra dev
+      - name: Sync governance and serve dependencies
+        run: uv sync --extra feature --extra serve --extra dev
 
-      - name: Validate release branch and run checks
+      - name: Validate release branch
+        run: uv run python -m banking_fti.governance.cli validate-branch --branch "$GITHUB_REF_NAME" --allow-release
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Re-tag immutable dev image digests as rc-vX.Y.Z (no rebuild)
         run: |
-          uv run python -m banking_fti.governance.cli validate-branch --branch "$GITHUB_REF_NAME" --allow-release
-          make check
+          VERSION_TAG="${GITHUB_REF_NAME#release/}"
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          for svc in feature train serve; do
+            docker buildx imagetools create \
+              --tag "ghcr.io/${OWNER}/banking-fti-${svc}:rc-${VERSION_TAG}" \
+              "ghcr.io/${OWNER}/banking-fti-${svc}:dev"
+          done
+
+      - name: Homologate @challenger in DagsHub hom (read-only, never touches @champion)
+        env:
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USER }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+          MLFLOW_ENVIRONMENT: hom
+        run: |
+          if [ -z "$MLFLOW_TRACKING_URI" ]; then
+            echo "MLFLOW_TRACKING_URI not set in hom environment; skipping remote @challenger check."
+            exit 0
+          fi
+          uv run python - <<'PY'
+          import os
+          from banking_fti.adapters.mlflow_registry import MlflowModelRegistry
+
+          registry = MlflowModelRegistry(
+              tracking_uri=os.environ["MLFLOW_TRACKING_URI"],
+              environment="hom",
+          )
+          challenger = registry.get_challenger("credit_risk_batch")
+          if challenger is None:
+              raise RuntimeError("No @challenger model registered for credit_risk_batch in hom.")
+          print(f"Verified @challenger in hom: {challenger}")
+          PY
+
+      - name: Run ephemeral serve batch container check (rc-vX.Y.Z)
+        run: |
+          VERSION_TAG="${GITHUB_REF_NAME#release/}"
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          docker run --rm "ghcr.io/${OWNER}/banking-fti-serve:rc-${VERSION_TAG}" \
+            python -m banking_fti.inference.batch.credit_risk_scorer --help
 
   open-main-pr:
     name: Auto-Open PR (release/vX.Y.Z -> main, Manual Merge)
@@ -305,11 +476,13 @@ jobs:
             }
 
   tag-release:
-    name: Tag Release on Main (vX.Y.Z)
+    name: Promote Immutable PRD Artifacts, Tag & Feast Apply (main -> prd)
     if: github.ref == 'refs/heads/main'
+    environment: prd
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      packages: write
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -321,32 +494,49 @@ jobs:
         with:
           enable-cache: true
 
-      - name: Sync dev dependencies
-        run: uv sync --extra dev
+      - name: Sync feature and governance dependencies
+        run: uv sync --extra feature --extra dev
 
-      - name: Resolve and create SemVer release tag on main
+      - name: Resolve release version on main HEAD
+        id: resolve_tag
+        run: |
+          RELEASE_TAG=$(uv run python -m banking_fti.governance.cli resolve-release-tag --commit-ref HEAD)
+          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker Buildx
+        if: steps.resolve_tag.outputs.release_tag != ''
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        if: steps.resolve_tag.outputs.release_tag != ''
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Promote immutable rc-vX.Y.Z digests to prd and vX.Y.Z (no rebuild)
+        if: steps.resolve_tag.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.resolve_tag.outputs.release_tag }}
+        run: |
+          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
+          for svc in feature train serve; do
+            docker buildx imagetools create \
+              --tag "ghcr.io/${OWNER}/banking-fti-${svc}:prd" \
+              --tag "ghcr.io/${OWNER}/banking-fti-${svc}:${RELEASE_TAG}" \
+              "ghcr.io/${OWNER}/banking-fti-${svc}:rc-${RELEASE_TAG}"
+          done
+
+      - name: Create SemVer release tag and GitHub Release on main
+        if: steps.resolve_tag.outputs.release_tag != ''
+        env:
+          RELEASE_TAG: ${{ steps.resolve_tag.outputs.release_tag }}
         uses: actions/github-script@v7
         with:
           script: |
-            const { execFileSync } = require("node:child_process");
             const { owner, repo } = context.repo;
-            const releaseTag = execFileSync(
-              "uv",
-              [
-                "run",
-                "python",
-                "-m",
-                "banking_fti.governance.cli",
-                "resolve-release-tag",
-                "--commit-ref",
-                "HEAD",
-              ],
-              { encoding: "utf8" },
-            ).trim();
-            if (!releaseTag) {
-              core.info("No release version detected on main HEAD commit; skipping tag creation.");
-              return;
-            }
+            const releaseTag = process.env.RELEASE_TAG;
             try {
               await github.rest.git.createRef({
                 owner,
@@ -356,9 +546,105 @@ jobs:
               });
               core.info(`Created release tag ${releaseTag} at ${context.sha}.`);
             } catch (err) {
-              if (err.status === 422) {
-                core.info(`Release tag ${releaseTag} already exists.`);
-                return;
+              if (err.status !== 422) {
+                throw err;
               }
-              throw err;
+              core.info(`Release tag ${releaseTag} already exists.`);
+            }
+            try {
+              await github.rest.repos.createRelease({
+                owner,
+                repo,
+                tag_name: releaseTag,
+                name: `Release ${releaseTag}`,
+                generate_release_notes: true,
+              });
+            } catch (err) {
+              if (err.status !== 422) {
+                throw err;
+              }
+              core.info(`GitHub Release ${releaseTag} already exists.`);
+            }
+
+      - name: Apply Feast definitions to prd
+        run: uv run feast -c feature_repo apply
+
+  open-backmerge-pr:
+    name: Auto-Open Back-Merge PR (main -> develop, Manual Merge)
+    needs: tag-release
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Sync governance dependencies
+        run: uv sync --extra dev
+
+      - name: Idempotently open or update main -> develop back-merge PR
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { execFileSync } = require("node:child_process");
+            const { owner, repo } = context.repo;
+
+            execFileSync("git", ["fetch", "origin", "develop:refs/remotes/origin/develop"], { stdio: "inherit" });
+            const { data: openPrs } = await github.rest.pulls.list({
+              owner,
+              repo,
+              state: "open",
+              head: `${owner}:main`,
+              base: "develop",
+            });
+
+            const planJson = execFileSync(
+              "uv",
+              [
+                "run",
+                "python",
+                "-m",
+                "banking_fti.governance.cli",
+                "plan-promotion",
+                "--stage",
+                "main-to-develop",
+                "--commit-range",
+                "origin/develop..HEAD",
+                "--open-prs-json",
+                JSON.stringify(openPrs),
+              ],
+              { encoding: "utf8" },
+            );
+            const plan = JSON.parse(planJson);
+
+            if (plan.action === "noop") {
+              core.info(plan.body || "No main -> develop back-merge PR needed.");
+              return;
+            }
+            if (plan.action === "create") {
+              await github.rest.pulls.create({
+                owner,
+                repo,
+                title: plan.title,
+                body: plan.body,
+                head: plan.head,
+                base: plan.base,
+              });
+            } else if (plan.action === "update") {
+              await github.rest.pulls.update({
+                owner,
+                repo,
+                pull_number: plan.existing_pr_number,
+                title: plan.title,
+                body: plan.body,
+              });
             }

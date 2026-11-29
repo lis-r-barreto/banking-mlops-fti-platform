@@ -27,10 +27,10 @@ down:
 	docker compose down -v
 
 notebook:
-	docker compose up --build notebook
+	uv run --with jupyter jupyter notebook --notebook-dir=notebooks
 
 feast-ui:
-	docker compose up --build feast-ui
+	uv run --with grpcio --with grpcio-health-checking --with grpcio-reflection feast -c feature_repo ui --port 8889
 
 train:
 	docker compose up --build train
@@ -39,4 +39,4 @@ serve-batch:
 	docker compose up --build serve-batch
 
 mlflow:
-	docker compose up --build mlflow
+	docker compose up -d mlflow
