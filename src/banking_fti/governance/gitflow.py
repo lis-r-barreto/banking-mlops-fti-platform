@@ -565,14 +565,14 @@ def plan_main_to_develop_pr(
     commits_ahead: Sequence[str],
     open_prs: Sequence[OpenPullRequest],
 ) -> PromotionAction:
-    """Plan an idempotent `main -> develop` back-merge PR when release commits diverged."""
-    if not [msg for msg in commits_ahead if msg.strip()]:
+    """Plan an idempotent `main -> develop` back-merge PR when release-only commits diverged."""
+    if not _collect_non_merge_commits(commits_ahead):
         return PromotionAction(
             action="noop",
             head="main",
             base="develop",
             title="",
-            body="No commits on `main` ahead of `develop`; back-merge not needed.",
+            body="No release-only commits on `main` ahead of `develop`; back-merge not needed.",
             auto_merge=False,
         )
 
