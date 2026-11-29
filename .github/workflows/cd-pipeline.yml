@@ -293,6 +293,9 @@ jobs:
                 ref: `heads/${plan.base}`,
               });
             } catch (err) {
+              if (err.status !== 404) {
+                throw err;
+              }
               throw new Error(
                 `Promotion PR base branch '${plan.base}' does not exist; cannot open PR from '${plan.head}'.`,
               );
