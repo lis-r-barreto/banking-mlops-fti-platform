@@ -468,7 +468,7 @@ def plan_develop_to_release_pr(
     open_promotion_release_branches = {
         pr.base for pr in open_prs if pr.head == "develop" and RELEASE_BRANCH_RE.fullmatch(pr.base)
     }
-    merged_set = {
+    effectively_released_branches = {
         branch
         for branch in merged_release_branches
         if RELEASE_BRANCH_RE.fullmatch(branch) and branch not in open_promotion_release_branches
@@ -476,7 +476,7 @@ def plan_develop_to_release_pr(
     released_versions: list[SemVer] = []
     if latest_main_tag:
         released_versions.append(SemVer.parse(latest_main_tag))
-    for merged_branch in merged_set:
+    for merged_branch in effectively_released_branches:
         released_versions.append(SemVer.parse(merged_branch.removeprefix("release/")))
     for main_msg in main_commit_messages:
         extracted = extract_release_version_from_commit(main_msg)
@@ -489,7 +489,7 @@ def plan_develop_to_release_pr(
             b
             for b in existing_release_branches
             if RELEASE_BRANCH_RE.fullmatch(b)
-            and b not in merged_set
+            and b not in effectively_released_branches
             and (
                 effective_released is None
                 or SemVer.parse(b.removeprefix("release/")) > effective_released
