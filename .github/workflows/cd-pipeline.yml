@@ -216,6 +216,16 @@ jobs:
             const planJson = execFileSync("uv", cliArgs, { encoding: "utf8" });
             const plan = JSON.parse(planJson);
 
+            core.info(
+              `Promotion plan: ${JSON.stringify({
+                action: plan.action,
+                head: plan.head,
+                base: plan.base,
+                create_base_from_ref: plan.create_base_from_ref,
+                existing_pr_number: plan.existing_pr_number,
+              })}`,
+            );
+
             if (plan.action === "noop") {
               core.info(plan.body || "No release PR action required.");
               return;
@@ -262,10 +272,30 @@ jobs:
                   sha: mainRef.object.sha,
                 });
               } catch (err) {
-                if (err.status !== 422) {
+                const alreadyExists =
+                  err.status === 422 &&
+                  /reference already exists/i.test(String(err.message ?? ""));
+                if (alreadyExists) {
+                  core.info(`Release branch ${plan.base} already exists; continuing.`);
+                } else {
+                  core.error(
+                    `Failed to create release branch ${plan.base}: ${err.message}`,
+                  );
                   throw err;
                 }
               }
+            }
+
+            try {
+              await github.rest.git.getRef({
+                owner,
+                repo,
+                ref: `heads/${plan.base}`,
+              });
+            } catch (err) {
+              throw new Error(
+                `Promotion PR base branch '${plan.base}' does not exist; cannot open PR from '${plan.head}'.`,
+              );
             }
 
             if (plan.action === "create") {
