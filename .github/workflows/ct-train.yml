@@ -154,22 +154,22 @@ jobs:
 
           colab exec -s "$COLAB_SESSION_NAME" -- \
             "cd /content/repo && pip install -q uv && uv sync --frozen --extra feature --extra train && \
-            MLFLOW_TRACKING_USERNAME='$DAGSHUB_USER' MLFLOW_TRACKING_PASSWORD='$DAGSHUB_TOKEN' \
+            MLFLOW_TRACKING_USERNAME="$DAGSHUB_USER" MLFLOW_TRACKING_PASSWORD="$DAGSHUB_TOKEN" \
             uv run python -m banking_fti.training.pipeline \
               --repo-path feature_repo \
               --data-dir feature_repo/data \
               --artifact-dir artifacts/models \
-              --model '$TARGET_MODEL' \
-              --num-boost-round '$NUM_BOOST_ROUND' \
+              --model "$TARGET_MODEL" \
+              --num-boost-round "$NUM_BOOST_ROUND" \
               --compute-backend colab_gpu \
               --executor google_colab_cli \
-              --colab-gpu-type '$COLAB_GPU_TYPE' \
-              --colab-session-name '$COLAB_SESSION_NAME' \
-              --colab-runtime-id 'colab-$COLAB_SESSION_NAME' \
-              --cloud-metadata-json '$CLOUD_META' \
-              --mlflow-tracking-uri '$TRACKING_URI' \
+              --colab-gpu-type "$COLAB_GPU_TYPE" \
+              --colab-session-name "$COLAB_SESSION_NAME" \
+              --colab-runtime-id "colab-$COLAB_SESSION_NAME" \
+              --cloud-metadata-json "$CLOUD_META" \
+              --mlflow-tracking-uri "$TRACKING_URI" \
               --mlflow-experiment banking_fti \
-              --mlflow-environment '$MLFLOW_ENVIRONMENT' \
+              --mlflow-environment "$MLFLOW_ENVIRONMENT" \
               --require-promotion > /content/repo/train_result.json"
 
           colab download -s "$COLAB_SESSION_NAME" /content/repo/train_result.json ./train_result.json
@@ -217,7 +217,8 @@ jobs:
             --mlflow-tracking-uri "$TRACKING_URI" \
             --mlflow-experiment banking_fti \
             --mlflow-environment "$MLFLOW_ENVIRONMENT" \
-            --require-promotion | tee train_result.json
+            --require-promotion > train_result.json
+          cat train_result.json
 
       - name: Upload CT training result and model artifacts
         uses: actions/upload-artifact@v4

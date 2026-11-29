@@ -80,3 +80,8 @@ def test_ct_train_workflow_contracts() -> None:
     assert "dagshub.com" in raw
     assert "cd-model.yml" in raw
     assert "model_promoted" in raw
+
+
+def test_ct_train_workflow_interpolates_shell_env_vars_without_single_quotes() -> None:
+    raw = (_REPO_ROOT / ".github" / "workflows" / "ct-train.yml").read_text(encoding="utf-8")
+    assert "'$" not in raw

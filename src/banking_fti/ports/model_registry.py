@@ -33,6 +33,12 @@ class RegisteredModel:
     executor: str | None = None
     timestamp_start: str | None = None
     timestamp_end: str | None = None
+    colab_gpu_type: str | None = None
+    colab_session_name: str | None = None
+    colab_runtime_id: str | None = None
+    cloud_provider: str | None = None
+    cloud_trigger_event: str | None = None
+    cloud_workflow_run_id: str | None = None
     metrics: Mapping[str, float] = field(default_factory=lambda: MappingProxyType({}))
 
 
