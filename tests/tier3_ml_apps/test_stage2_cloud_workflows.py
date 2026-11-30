@@ -2,7 +2,10 @@
 
 from __future__ import annotations
 
+import json
+import os
 import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -104,3 +107,48 @@ def test_ct_train_cpu_fallback_shell_is_syntactically_valid() -> None:
     step = next(s for s in steps if s.get("name", "").startswith("Run local CPU fallback"))
     proc = subprocess.run(["bash", "-n"], input=step["run"], text=True, capture_output=True)
     assert proc.returncode == 0, proc.stderr
+
+
+def test_fp_ingest_propagates_dvc_lock_and_requires_dispatch_token() -> None:
+    raw = (_REPO_ROOT / ".github" / "workflows" / "fp-ingest.yml").read_text(encoding="utf-8")
+    assert "id: dvc_push" in raw
+    assert 'echo "pushed=true" >> "$GITHUB_OUTPUT"' in raw
+    assert 'echo "pushed=false" >> "$GITHUB_OUTPUT"' in raw
+    assert "dvcPushed" in raw
+    assert "lock: dvcLock" in raw
+    assert "Require GH_DISPATCH_TOKEN" in raw
+    assert "GH_DISPATCH_TOKEN" in raw
+    assert "github.token" not in raw
+
+
+def test_ct_train_restores_dvc_lock_before_dvc_pull() -> None:
+    raw = (_REPO_ROOT / ".github" / "workflows" / "ct-train.yml").read_text(encoding="utf-8")
+    assert ".github/scripts/restore_dvc_lock.py" in raw
+    assert raw.index("restore_dvc_lock.py") < raw.index("dvc pull")
+    assert "github.token" not in raw
+
+
+def test_restore_dvc_lock_script_writes_dispatch_lock(tmp_path: Path) -> None:
+    script = _REPO_ROOT / ".github" / "scripts" / "restore_dvc_lock.py"
+    assert script.exists()
+    lock = "stages:\n  demo:\n    cmd: echo ok\n"
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"client_payload": {"dvc": {"lock": lock}}}), encoding="utf-8")
+    env = {**os.environ, "GITHUB_EVENT_PATH": str(event)}
+    proc = subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, env=env, text=True, capture_output=True
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert (tmp_path / "dvc.lock").read_text(encoding="utf-8") == lock
+
+
+def test_restore_dvc_lock_script_without_dispatch_lock_writes_nothing(tmp_path: Path) -> None:
+    script = _REPO_ROOT / ".github" / "scripts" / "restore_dvc_lock.py"
+    event = tmp_path / "event.json"
+    event.write_text(json.dumps({"client_payload": {}}), encoding="utf-8")
+    env = {**os.environ, "GITHUB_EVENT_PATH": str(event)}
+    proc = subprocess.run(
+        [sys.executable, str(script)], cwd=tmp_path, env=env, text=True, capture_output=True
+    )
+    assert proc.returncode == 0, proc.stderr
+    assert not (tmp_path / "dvc.lock").exists()

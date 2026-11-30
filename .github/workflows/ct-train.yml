@@ -76,6 +76,10 @@ jobs:
       - name: Sync feature and training dependencies
         run: uv sync --frozen --extra feature --extra train
 
+      - name: Restore dvc.lock from fp-ingest dispatch
+        if: github.event_name == 'repository_dispatch'
+        run: python .github/scripts/restore_dvc_lock.py
+
       - name: Pull DVC Offline Parquet from DagsHub (or bootstrap locally)
         env:
           DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
@@ -232,8 +236,10 @@ jobs:
 
       - name: Dispatch cd-model.yml upon @champion promotion
         uses: actions/github-script@v7
+        env:
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
         with:
-          github-token: ${{ secrets.GH_DISPATCH_TOKEN || github.token }}
+          github-token: ${{ secrets.GH_DISPATCH_TOKEN }}
           script: |
             const fs = require("node:fs");
             const { owner, repo } = context.repo;
@@ -241,6 +247,10 @@ jobs:
 
             if (!result.promoted) {
               core.info("Model was not promoted to @champion; skipping cd-model.yml dispatch.");
+              return;
+            }
+            if (!process.env.GH_DISPATCH_TOKEN) {
+              core.setFailed("GH_DISPATCH_TOKEN secret is required to dispatch cd-model.yml.");
               return;
             }
 
