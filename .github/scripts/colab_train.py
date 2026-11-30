@@ -19,6 +19,18 @@ def run(cmd: str, env: dict[str, str]) -> None:
         raise SystemExit(proc.returncode)
 
 
+def extract_result(output: str) -> str:
+    for line in output.splitlines():
+        candidate = line.strip()
+        if candidate.startswith("{") and candidate.endswith("}"):
+            try:
+                json.loads(candidate)
+            except json.JSONDecodeError:
+                continue
+            return candidate
+    return output
+
+
 def load_remote_env(env: dict[str, str]) -> None:
     path = Path(ENV_FILE)
     if not path.exists():
@@ -65,7 +77,11 @@ def main() -> int:
         }
     )
     session = env.get("COLAB_SESSION_NAME", "colab")
-    runtime_id = env.get("COLAB_RUNTIME_ID") or f"colab-{session}"
+    raw_runtime = env.get("COLAB_RUNTIME_ID") or f"colab-{session}"
+    runtime_id = next(
+        (line.strip() for line in raw_runtime.splitlines() if line.strip()),
+        f"colab-{session}",
+    )
     train = [
         "uv",
         "run",
@@ -103,10 +119,15 @@ def main() -> int:
         "--require-promotion",
     ]
     print("\n$ " + " ".join(train), flush=True)
-    with open(f"{REPO}/train_result.json", "w", encoding="utf-8") as fh:
-        proc = subprocess.run(train, cwd=REPO, env=env, stdout=fh, stderr=sys.stderr)
-    with open(f"{REPO}/train_result.json", encoding="utf-8") as fh:
-        print(fh.read(), flush=True)
+    proc = subprocess.run(train, cwd=REPO, env=env, text=True, capture_output=True)
+    if proc.stdout:
+        print(proc.stdout, flush=True)
+    if proc.stderr:
+        print(proc.stderr, file=sys.stderr, flush=True)
+    result = extract_result(proc.stdout)
+    Path(f"{REPO}/train_result.json").write_text(result, encoding="utf-8")
+    if result != proc.stdout:
+        print("Wrote normalized train_result.json (CLI banners stripped).", flush=True)
     return proc.returncode
 
 

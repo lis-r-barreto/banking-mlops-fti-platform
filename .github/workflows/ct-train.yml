@@ -159,7 +159,7 @@ jobs:
           colab --auth adc new -s "$COLAB_SESSION_NAME" --gpu "$COLAB_GPU_TYPE"
           colab --auth adc upload -s "$COLAB_SESSION_NAME" "${{ runner.temp }}/colab_repo.tar.gz" /content/colab_repo.tar.gz
 
-          COLAB_RUNTIME_ID=$(colab --auth adc status -s "$COLAB_SESSION_NAME" | awk '{print $2}')
+          COLAB_RUNTIME_ID=$(colab --auth adc status -s "$COLAB_SESSION_NAME" | awk '/^\[/ {print $2; exit}')
           SECRETS_FILE="${{ runner.temp }}/colab_env.json"
           python3 -c 'import json, os; print(json.dumps({"MLFLOW_TRACKING_USERNAME": os.environ["DAGSHUB_USER"], "MLFLOW_TRACKING_PASSWORD": os.environ["DAGSHUB_TOKEN"]}))' > "$SECRETS_FILE"
           chmod 600 "$SECRETS_FILE"

@@ -103,6 +103,10 @@ def test_colab_train_runner_script_exists_and_compiles() -> None:
     compile(script, str(path), "exec")
     assert "colab_env.json" in script
     assert "COLAB_RUNTIME_ID" in script
+    assert "capture_output=True" in script
+    assert "stderr=sys.stderr" not in script
+    assert "extract_result" in script
+    assert "splitlines" in script
 
 
 def test_ct_train_bundles_pulled_features_and_runtime_metadata() -> None:
@@ -114,6 +118,7 @@ def test_ct_train_bundles_pulled_features_and_runtime_metadata() -> None:
     assert "TAR_PATHS+=(dvc.lock)" in run_script
     assert "--exclude='data'" not in run_script
     assert "COLAB_RUNTIME_ID" in run_script
+    assert "awk '/^\\[/ {print $2; exit}'" in run_script
     assert "colab_env.json" in run_script
     assert "--env MLFLOW_TRACKING_PASSWORD" not in run_script
 
@@ -225,3 +230,16 @@ def test_dvc_credentials_skip_when_secrets_are_unset(tmp_path: Path) -> None:
     )
     assert proc.returncode == 0, proc.stderr
     assert not (tmp_path / ".dvc" / "config.local").exists()
+
+
+def test_colab_runner_extracts_json_from_mlflow_banner_output() -> None:
+    import importlib.util
+
+    path = _REPO_ROOT / ".github" / "scripts" / "colab_train.py"
+    spec = importlib.util.spec_from_file_location("colab_train_runner", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    output = 'View run x at: https://example\nView experiment at: https://example\n{"ok": true}\n'
+    assert module.extract_result(output) == '{"ok": true}'
+    assert module.extract_result("no json here") == "no json here"
