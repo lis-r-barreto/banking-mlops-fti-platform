@@ -498,6 +498,31 @@ def test_portfolio_report_html_escapes_xss_payloads(tmp_path: Path) -> None:
     assert "&lt;script&gt;alert(&quot;run&quot;)&lt;/script&gt;" in html_text
 
 
+def test_portfolio_report_html_is_deterministic_across_scoring_runs(tmp_path: Path) -> None:
+    store = InMemoryFeatureStore()
+    _populate_separable_credit_store(store, num_customers=160, num_apps=400, seed=19)
+    registry = InMemoryModelRegistry()
+    _train_and_promote_champion(store, registry, tmp_path / "models")
+
+    fixed_now = datetime(2026, 2, 2, 9, 0, 0, tzinfo=UTC)
+    first = CreditRiskBatchScorer(
+        store,
+        registry,
+        config=load_credit_risk_config(_CONFIG_PATH, output_dir_override=tmp_path / "preds_a"),
+        clock=lambda: fixed_now,
+    ).score()
+    second = CreditRiskBatchScorer(
+        store,
+        registry,
+        config=load_credit_risk_config(_CONFIG_PATH, output_dir_override=tmp_path / "preds_b"),
+        clock=lambda: fixed_now,
+    ).score()
+
+    assert Path(first.report_path).read_text(encoding="utf-8") == Path(
+        second.report_path
+    ).read_text(encoding="utf-8")
+
+
 def test_batch_scorer_projects_entity_df_and_rejects_invalid_probabilities(
     tmp_path: Path,
 ) -> None:

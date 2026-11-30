@@ -257,3 +257,133 @@ def test_colab_runner_delegates_train_result_extraction_to_shared_module() -> No
     assert "banking_fti.training.train_result" in runner
     assert "train_output.log" in runner
     assert "--strict" in runner
+
+
+def test_cd_model_workflow_contracts() -> None:
+    """cd-model.yml must run @champion credit_risk_batch scoring and publish to GitHub Pages."""
+    wf = _load_workflow("cd-model.yml")
+    on_block = _workflow_on(wf)
+
+    assert "workflow_dispatch" in on_block
+    assert "repository_dispatch" in on_block
+    assert on_block["repository_dispatch"]["types"] == ["model_promoted"]
+
+    inputs = on_block["workflow_dispatch"]["inputs"]
+    assert inputs["model"]["type"] == "choice"
+    assert inputs["model"]["default"] == "credit_risk_batch"
+    assert inputs["model"]["options"] == ["credit_risk_batch"]
+
+    raw = (_REPO_ROOT / ".github" / "workflows" / "cd-model.yml").read_text(encoding="utf-8")
+    assert "credit_risk_batch" in raw
+    assert "banking_fti.inference.batch.credit_risk_scorer" in raw
+    assert "MLFLOW_TRACKING_URI" in raw
+    assert "MLFLOW_TRACKING_USERNAME" in raw
+    assert "MLFLOW_TRACKING_PASSWORD" in raw
+    assert "artifacts/predictions/credit_risk_batch" in raw
+    assert "portfolio_report.html" in raw
+    assert "portfolio_summary.json" in raw
+    assert "actions/configure-pages" in raw
+    assert "actions/upload-pages-artifact" in raw
+    assert "actions/deploy-pages" in raw
+    assert "pages: write" in raw
+
+
+def test_cd_model_workflow_assembles_static_pages_bundle() -> None:
+    wf = _load_workflow("cd-model.yml")
+    steps = wf["jobs"]["batch-score-and-publish"]["steps"]
+    assemble_step = next(
+        (
+            s
+            for s in steps
+            if "run" in s and isinstance(s.get("run"), str) and "portfolio_report.html" in s["run"]
+        ),
+        None,
+    )
+    assert assemble_step is not None, (
+        "cd-model.yml must assemble the static GitHub Pages bundle from the report."
+    )
+    upload_step = next(
+        (s for s in steps if "actions/upload-pages-artifact" in str(s.get("uses", ""))),
+        None,
+    )
+    assert upload_step is not None, (
+        "cd-model.yml must upload the GitHub Pages static bundle artifact."
+    )
+    deploy_step = next(
+        (s for s in steps if "actions/deploy-pages" in str(s.get("uses", ""))),
+        None,
+    )
+    assert deploy_step is not None, "cd-model.yml must deploy the GitHub Pages static bundle."
+
+
+def test_rollback_workflow_contracts() -> None:
+    """rollback.yml must verify feature_view_version compatibility and roll back @champion."""
+    wf = _load_workflow("rollback.yml")
+    on_block = _workflow_on(wf)
+
+    assert "workflow_dispatch" in on_block
+    inputs = on_block["workflow_dispatch"]["inputs"]
+    assert inputs["model"]["type"] == "choice"
+    assert inputs["model"]["default"] == "credit_risk_batch"
+    assert inputs["model"]["options"] == ["credit_risk_batch"]
+    assert inputs["expected_feature_view_version"]["required"] is False
+
+    raw = (_REPO_ROOT / ".github" / "workflows" / "rollback.yml").read_text(encoding="utf-8")
+    assert "rollback_to_previous" in raw
+    assert "feature_view_version" in raw
+    assert "credit_risk_batch" in raw
+    assert "MLFLOW_TRACKING_URI" in raw
+
+
+def test_rollback_workflow_runs_registry_rollback_and_triggers_cd_model() -> None:
+    wf = _load_workflow("rollback.yml")
+    steps = wf["jobs"]["synchronized-rollback"]["steps"]
+
+    rollback_step = next(
+        (s for s in steps if "run" in s and "rollback_to_previous" in (s.get("run") or "")),
+        None,
+    )
+    assert rollback_step is not None, (
+        "rollback.yml must run the atomic @champion <- @previous rollback."
+    )
+
+    dispatch_step = next(
+        (s for s in steps if "createDispatchEvent" in str(s.get("with", {}).get("script") or "")),
+        None,
+    )
+    assert dispatch_step is not None, (
+        "rollback.yml must trigger cd-model.yml after a successful rollback."
+    )
+    assert "cd-model.yml" in str(dispatch_step.get("with", {}).get("script") or "")
+
+
+def test_cd_model_workflow_scoring_shell_is_syntactically_valid() -> None:
+    wf = _load_workflow("cd-model.yml")
+    steps = wf["jobs"]["batch-score-and-publish"]["steps"]
+    score_step = next(
+        s for s in steps if "banking_fti.inference.batch.credit_risk_scorer" in (s.get("run") or "")
+    )
+    proc = subprocess.run(["bash", "-n"], input=score_step["run"], text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_rollback_workflow_rollback_shell_is_syntactically_valid() -> None:
+    wf = _load_workflow("rollback.yml")
+    steps = wf["jobs"]["synchronized-rollback"]["steps"]
+    rollback_step = next(s for s in steps if "rollback_to_previous" in (s.get("run") or ""))
+    proc = subprocess.run(
+        ["bash", "-n"], input=rollback_step["run"], text=True, capture_output=True
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_rollback_workflow_confirms_cd_model_recovery() -> None:
+    wf = _load_workflow("rollback.yml")
+    steps = wf["jobs"]["synchronized-rollback"]["steps"]
+    confirm_step = next(s for s in steps if "run" in s and "gh run watch" in (s.get("run") or ""))
+    assert confirm_step is not None, (
+        "rollback.yml must confirm the cd-model.yml GitHub Pages recovery after dispatch."
+    )
+    proc = subprocess.run(["bash", "-n"], input=confirm_step["run"], text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr
+    assert "gh run watch" in confirm_step["run"]
