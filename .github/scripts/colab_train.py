@@ -122,6 +122,7 @@ def main() -> int:
             result_log,
             "--out",
             f"{REPO}/train_result.json",
+            "--strict",
         ],
         cwd=REPO,
         env=env,

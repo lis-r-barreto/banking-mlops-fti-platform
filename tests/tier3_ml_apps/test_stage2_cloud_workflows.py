@@ -256,3 +256,4 @@ def test_colab_runner_delegates_train_result_extraction_to_shared_module() -> No
     runner = (_REPO_ROOT / ".github" / "scripts" / "colab_train.py").read_text(encoding="utf-8")
     assert "banking_fti.training.train_result" in runner
     assert "train_output.log" in runner
+    assert "--strict" in runner
