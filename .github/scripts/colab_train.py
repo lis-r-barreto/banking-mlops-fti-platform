@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import os
 import subprocess
-import sys
 from pathlib import Path
 
 REPO = "/content/repo"
@@ -17,18 +16,6 @@ def run(cmd: str, env: dict[str, str]) -> None:
     proc = subprocess.run(cmd, shell=True, executable="/bin/bash", env=env)
     if proc.returncode:
         raise SystemExit(proc.returncode)
-
-
-def extract_result(output: str) -> str:
-    for line in output.splitlines():
-        candidate = line.strip()
-        if candidate.startswith("{") and candidate.endswith("}"):
-            try:
-                json.loads(candidate)
-            except json.JSONDecodeError:
-                continue
-            return candidate
-    return output
 
 
 def load_remote_env(env: dict[str, str]) -> None:
@@ -119,15 +106,34 @@ def main() -> int:
         "--require-promotion",
     ]
     print("\n$ " + " ".join(train), flush=True)
-    proc = subprocess.run(train, cwd=REPO, env=env, text=True, capture_output=True)
-    if proc.stdout:
-        print(proc.stdout, flush=True)
-    if proc.stderr:
-        print(proc.stderr, file=sys.stderr, flush=True)
-    result = extract_result(proc.stdout)
-    Path(f"{REPO}/train_result.json").write_text(result, encoding="utf-8")
-    if result != proc.stdout:
+    result_log = f"{REPO}/train_output.log"
+    with Path(result_log).open("w", encoding="utf-8") as log_file:
+        proc = subprocess.run(
+            train, cwd=REPO, env=env, text=True, stdout=log_file, stderr=subprocess.STDOUT
+        )
+    normalizer = subprocess.run(
+        [
+            "uv",
+            "run",
+            "python",
+            "-m",
+            "banking_fti.training.train_result",
+            "--log",
+            result_log,
+            "--out",
+            f"{REPO}/train_result.json",
+        ],
+        cwd=REPO,
+        env=env,
+        text=True,
+        capture_output=True,
+    )
+    if normalizer.returncode != 0:
+        return normalizer.returncode
+    result = Path(f"{REPO}/train_result.json").read_text(encoding="utf-8")
+    if result != Path(result_log).read_text(encoding="utf-8"):
         print("Wrote normalized train_result.json (CLI banners stripped).", flush=True)
+    Path(result_log).unlink(missing_ok=True)
     return proc.returncode
 
 

@@ -103,10 +103,9 @@ def test_colab_train_runner_script_exists_and_compiles() -> None:
     compile(script, str(path), "exec")
     assert "colab_env.json" in script
     assert "COLAB_RUNTIME_ID" in script
-    assert "capture_output=True" in script
-    assert "stderr=sys.stderr" not in script
-    assert "extract_result" in script
-    assert "splitlines" in script
+    assert "banking_fti.training.train_result" in script
+    assert "train_output.log" in script
+    assert "extract_result" not in script
 
 
 def test_ct_train_bundles_pulled_features_and_runtime_metadata() -> None:
@@ -238,62 +237,13 @@ def test_ct_train_cpu_fallback_normalizes_train_result_like_colab() -> None:
     step = next(s for s in steps if s.get("name", "").startswith("Run local CPU fallback"))
     run_script = step["run"]
     assert "> train_output.log" in run_script
-    assert "normalize_train_result.py train_output.log train_result.json" in run_script
+    assert "uv run python -m banking_fti.training.train_result" in run_script
+    assert "--log train_output.log" in run_script
+    assert "--out train_result.json" in run_script
+    assert "--strict" in run_script
+    assert "python .github/scripts/normalize_train_result.py" not in run_script
     assert "> train_result.json" not in run_script
     assert 'exit "$TRAIN_EXIT"' in run_script
-
-
-def test_normalize_train_result_extracts_json_from_banner_output(tmp_path: Path) -> None:
-    script = _REPO_ROOT / ".github" / "scripts" / "normalize_train_result.py"
-    assert script.exists()
-    log = tmp_path / "train.log"
-    destination = tmp_path / "train_result.json"
-    log.write_text('View run at: https://example\n{"promoted": true}\n', encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, str(script), str(log), str(destination)],
-        text=True,
-        capture_output=True,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert json.loads(destination.read_text(encoding="utf-8")) == {"promoted": True}
-
-
-def test_normalize_train_result_falls_back_to_raw_output(tmp_path: Path) -> None:
-    script = _REPO_ROOT / ".github" / "scripts" / "normalize_train_result.py"
-    log = tmp_path / "train.log"
-    destination = tmp_path / "train_result.json"
-    log.write_text("training failed without a result", encoding="utf-8")
-    proc = subprocess.run(
-        [sys.executable, str(script), str(log), str(destination)],
-        text=True,
-        capture_output=True,
-    )
-    assert proc.returncode == 0, proc.stderr
-    assert destination.read_text(encoding="utf-8") == "training failed without a result"
-
-
-def test_normalize_train_result_matches_colab_runner_extraction() -> None:
-    import importlib.util
-
-    def _load_module(name: str, path: Path) -> Any:
-        spec = importlib.util.spec_from_file_location(name, path)
-        assert spec is not None and spec.loader is not None
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-        return module
-
-    colab_path = _REPO_ROOT / ".github" / "scripts" / "colab_train.py"
-    colab = _load_module("colab_train_runner", colab_path)
-    normalizer = _load_module(
-        "normalize_train_result", _REPO_ROOT / ".github" / "scripts" / "normalize_train_result.py"
-    )
-    fixtures = [
-        'View run x at: https://example\nView experiment at: https://example\n{"ok": true}\n',
-        "no json here",
-        '{"not": "closed"\n{"ok": true}',
-    ]
-    for output in fixtures:
-        assert normalizer.extract_result(output) == colab.extract_result(output)
 
 
 def test_fp_ingest_skips_dispatch_when_dvc_push_was_skipped() -> None:
@@ -302,14 +252,7 @@ def test_fp_ingest_skips_dispatch_when_dvc_push_was_skipped() -> None:
     assert "DVC push was skipped" in raw
 
 
-def test_colab_runner_extracts_json_from_mlflow_banner_output() -> None:
-    import importlib.util
-
-    path = _REPO_ROOT / ".github" / "scripts" / "colab_train.py"
-    spec = importlib.util.spec_from_file_location("colab_train_runner", path)
-    assert spec is not None and spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    output = 'View run x at: https://example\nView experiment at: https://example\n{"ok": true}\n'
-    assert module.extract_result(output) == '{"ok": true}'
-    assert module.extract_result("no json here") == "no json here"
+def test_colab_runner_delegates_train_result_extraction_to_shared_module() -> None:
+    runner = (_REPO_ROOT / ".github" / "scripts" / "colab_train.py").read_text(encoding="utf-8")
+    assert "banking_fti.training.train_result" in runner
+    assert "train_output.log" in runner

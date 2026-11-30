@@ -233,7 +233,11 @@ jobs:
             --mlflow-environment "$MLFLOW_ENVIRONMENT" \
             --require-promotion > train_output.log
           TRAIN_EXIT=$?
-          python .github/scripts/normalize_train_result.py train_output.log train_result.json
+          set -e
+          uv run python -m banking_fti.training.train_result \
+            --log train_output.log \
+            --out train_result.json \
+            --strict
           cat train_result.json
           rm -f train_output.log
           exit "$TRAIN_EXIT"
