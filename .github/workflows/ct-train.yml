@@ -140,8 +140,18 @@ jobs:
           chmod 600 "${{ runner.temp }}/colab_token.json"
           export GOOGLE_APPLICATION_CREDENTIALS="${{ runner.temp }}/colab_token.json"
 
-          colab new -s "$COLAB_SESSION_NAME" --gpu "$COLAB_GPU_TYPE"
-          colab upload -s "$COLAB_SESSION_NAME" . /content/repo
+          # google-colab-cli defaults to --auth oauth2; force ADC so COLAB_TOKEN_JSON is used in CI.
+          # Colab exports matplotlib_inline, which the project venv does not install.
+          export MPLBACKEND=Agg
+
+          tar -czf "${{ runner.temp }}/colab_repo.tar.gz" \
+            --exclude='.git' --exclude='.venv' --exclude='__pycache__' \
+            --exclude='.mypy_cache' --exclude='.pytest_cache' --exclude='.ruff_cache' \
+            --exclude='artifacts' --exclude='mlruns' --exclude='data' \
+            src feature_repo configs params.yaml pyproject.toml uv.lock dvc.yaml
+
+          colab --auth adc new -s "$COLAB_SESSION_NAME" --gpu "$COLAB_GPU_TYPE"
+          colab --auth adc upload -s "$COLAB_SESSION_NAME" "${{ runner.temp }}/colab_repo.tar.gz" /content/colab_repo.tar.gz
 
           TRACKING_URI=""
           if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ]; then
@@ -150,29 +160,20 @@ jobs:
             TRACKING_URI="sqlite:////content/repo/mlflow_ct.db"
           fi
 
-          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "google_colab", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))')
+          colab --auth adc exec -s "$COLAB_SESSION_NAME" --timeout 0 \
+            --env COLAB_SESSION_NAME="$COLAB_SESSION_NAME" \
+            --env COLAB_GPU_TYPE="$COLAB_GPU_TYPE" \
+            --env TARGET_MODEL="$TARGET_MODEL" \
+            --env NUM_BOOST_ROUND="$NUM_BOOST_ROUND" \
+            --env MLFLOW_ENVIRONMENT="$MLFLOW_ENVIRONMENT" \
+            --env MLFLOW_TRACKING_URI="$TRACKING_URI" \
+            --env MLFLOW_TRACKING_USERNAME="$DAGSHUB_USER" \
+            --env MLFLOW_TRACKING_PASSWORD="$DAGSHUB_TOKEN" \
+            --env TRIGGER_EVENT="$TRIGGER_EVENT" \
+            --env GITHUB_RUN_ID="$GITHUB_RUN_ID" \
+            -f .github/scripts/colab_train.py
 
-          colab exec -s "$COLAB_SESSION_NAME" -- \
-            "cd /content/repo && pip install -q uv && uv sync --frozen --extra feature --extra train && \
-            MLFLOW_TRACKING_USERNAME="$DAGSHUB_USER" MLFLOW_TRACKING_PASSWORD="$DAGSHUB_TOKEN" \
-            uv run python -m banking_fti.training.pipeline \
-              --repo-path feature_repo \
-              --data-dir feature_repo/data \
-              --artifact-dir artifacts/models \
-              --model "$TARGET_MODEL" \
-              --num-boost-round "$NUM_BOOST_ROUND" \
-              --compute-backend colab_gpu \
-              --executor google_colab_cli \
-              --colab-gpu-type "$COLAB_GPU_TYPE" \
-              --colab-session-name "$COLAB_SESSION_NAME" \
-              --colab-runtime-id "colab-$COLAB_SESSION_NAME" \
-              --cloud-metadata-json "$CLOUD_META" \
-              --mlflow-tracking-uri "$TRACKING_URI" \
-              --mlflow-experiment banking_fti \
-              --mlflow-environment "$MLFLOW_ENVIRONMENT" \
-              --require-promotion > /content/repo/train_result.json"
-
-          colab download -s "$COLAB_SESSION_NAME" /content/repo/train_result.json ./train_result.json
+          colab --auth adc download -s "$COLAB_SESSION_NAME" /content/repo/train_result.json ./train_result.json
           cat train_result.json
 
       - name: Teardown Google Colab runtime
@@ -182,7 +183,7 @@ jobs:
           GOOGLE_APPLICATION_CREDENTIALS: ${{ runner.temp }}/colab_token.json
         run: |
           export PATH="$HOME/.local/bin:$PATH"
-          colab stop -s "$COLAB_SESSION_NAME" || true
+          colab --auth adc stop -s "$COLAB_SESSION_NAME" || true
           rm -f "${{ runner.temp }}/colab_token.json"
 
       - name: Run local CPU fallback training (exact pipeline.py parity)
@@ -203,7 +204,7 @@ jobs:
           else
             TRACKING_URI="sqlite:///mlflow_ct.db"
           fi
-          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))'
+          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))')
 
           uv run python -m banking_fti.training.pipeline \
             --repo-path feature_repo \
