@@ -70,13 +70,17 @@ def test_ct_train_workflow_contracts() -> None:
     assert "dvc pull" in raw
     assert "google-colab-cli" in raw
     assert "COLAB_TOKEN_JSON" in raw
-    assert "colab new" in raw
-    assert "colab exec" in raw
-    assert "colab stop" in raw
-    assert "banking_fti.training.pipeline" in raw
-    assert "--colab-gpu-type" in raw
-    assert "--cloud-metadata-json" in raw
-    assert "--require-promotion" in raw
+    assert "colab --auth adc new" in raw
+    assert "colab --auth adc exec" in raw
+    assert "colab --auth adc stop" in raw
+    assert ".github/scripts/colab_train.py" in raw
+    assert "MPLBACKEND=Agg" in raw
+    assert "colab_repo.tar.gz" in raw
+    runner = (_REPO_ROOT / ".github" / "scripts" / "colab_train.py").read_text(encoding="utf-8")
+    assert "banking_fti.training.pipeline" in runner
+    assert "--colab-gpu-type" in runner
+    assert "--cloud-metadata-json" in runner
+    assert "--require-promotion" in runner
     assert "dagshub.com" in raw
     assert "cd-model.yml" in raw
     assert "model_promoted" in raw
@@ -85,3 +89,9 @@ def test_ct_train_workflow_contracts() -> None:
 def test_ct_train_workflow_interpolates_shell_env_vars_without_single_quotes() -> None:
     raw = (_REPO_ROOT / ".github" / "workflows" / "ct-train.yml").read_text(encoding="utf-8")
     assert "'$" not in raw
+
+
+def test_colab_train_runner_script_exists_and_compiles() -> None:
+    path = _REPO_ROOT / ".github" / "scripts" / "colab_train.py"
+    assert path.exists()
+    compile(path.read_text(encoding="utf-8"), str(path), "exec")
