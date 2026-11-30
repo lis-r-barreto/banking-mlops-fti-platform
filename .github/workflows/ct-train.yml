@@ -218,6 +218,7 @@ jobs:
           fi
           CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))')
 
+          set +e
           uv run python -m banking_fti.training.pipeline \
             --repo-path feature_repo \
             --data-dir feature_repo/data \
@@ -230,8 +231,12 @@ jobs:
             --mlflow-tracking-uri "$TRACKING_URI" \
             --mlflow-experiment banking_fti \
             --mlflow-environment "$MLFLOW_ENVIRONMENT" \
-            --require-promotion > train_result.json
+            --require-promotion > train_output.log
+          TRAIN_EXIT=$?
+          python .github/scripts/normalize_train_result.py train_output.log train_result.json
           cat train_result.json
+          rm -f train_output.log
+          exit "$TRAIN_EXIT"
 
       - name: Upload CT training result and model artifacts
         uses: actions/upload-artifact@v4

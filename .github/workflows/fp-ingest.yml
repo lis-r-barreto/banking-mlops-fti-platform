@@ -131,6 +131,14 @@ jobs:
               core.info("No dvc.lock present; downstream CT will bootstrap features.");
             }
             const dvcPushed = process.env.DVC_PUSHED === "true";
+            if (!dvcPushed) {
+              core.warning(
+                "DVC push was skipped (missing DAGSHUB_USER/DAGSHUB_TOKEN or push failure); not dispatching " +
+                  eventType +
+                  " because downstream CT would train on bootstrapped data."
+              );
+              return;
+            }
 
             await github.rest.repos.createDispatchEvent({
               owner,
