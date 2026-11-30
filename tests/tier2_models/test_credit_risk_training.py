@@ -195,7 +195,7 @@ def test_training_pipeline_passes_gate_persists_onnx_artifacts_and_lineage(tmp_p
     assert result.onnx_max_abs_diff is not None and result.onnx_max_abs_diff < 1e-5
     assert result.holdout_auc >= 0.75
     assert result.holdout_recall >= 0.65
-    assert result.brier < 0.25
+    assert result.brier_score < 0.25
     assert result.gate_passed is True
     assert result.promoted is True
     assert result.champion_version == 1
@@ -470,3 +470,79 @@ def test_training_pipeline_cli_logs_to_mlflow_registry_when_tracking_uri_given(
     assert registered is not None
     assert registered.version == 1
     assert Path(registered.onnx_model_path).exists()
+
+
+def test_training_pipeline_colab_cloud_context_propagates_to_result_and_lineage(
+    tmp_path: Path,
+) -> None:
+    """Cloud CT (Google Colab GPU) must carry full execution provenance into result and lineage."""
+    store = InMemoryFeatureStore()
+    _populate_separable_credit_store(store, seed=51)
+    registry = InMemoryModelRegistry()
+
+    result = TrainingPipeline(
+        store,
+        registry,
+        artifact_dir=tmp_path / "colab_artifacts",
+        compute_backend="colab_gpu",
+        executor="google_colab_cli",
+        colab_gpu_type="T4",
+        colab_session_name="ct-colab-137-1",
+        colab_runtime_id="colab-ct-colab-137-1",
+        cloud_metadata={
+            "cloud_provider": "google_colab",
+            "trigger_event": "new_features_ready",
+            "workflow_run_id": "137",
+        },
+    ).train(num_boost_round=60, random_state=42)
+
+    assert result.cloud_provider == "google_colab"
+    assert result.trigger_event == "new_features_ready"
+    assert result.workflow_run_id == "137"
+    assert result.colab_gpu_type == "T4"
+    assert result.colab_session_name == "ct-colab-137-1"
+    assert result.colab_runtime_id == "colab-ct-colab-137-1"
+    assert result.to_dict()["cloud_provider"] == "google_colab"
+
+    challenger = registry.get_challenger("credit_risk_batch")
+    assert challenger is not None
+    assert challenger.cloud_provider == "google_colab"
+    assert challenger.compute_backend == "colab_gpu"
+    assert challenger.executor == "google_colab_cli"
+    assert challenger.colab_gpu_type == "T4"
+    assert challenger.colab_session_name == "ct-colab-137-1"
+    assert challenger.colab_runtime_id == "colab-ct-colab-137-1"
+
+
+def test_training_pipeline_cli_accepts_colab_cloud_context_flags() -> None:
+    args = training_pipeline_mod._build_arg_parser().parse_args(
+        [
+            "--repo-path",
+            "feature_repo",
+            "--data-dir",
+            "feature_repo/data",
+            "--artifact-dir",
+            "artifacts/models",
+            "--compute-backend",
+            "colab_gpu",
+            "--executor",
+            "google_colab_cli",
+            "--colab-gpu-type",
+            "T4",
+            "--colab-session-name",
+            "ct-colab-137-1",
+            "--colab-runtime-id",
+            "colab-ct-colab-137-1",
+            "--cloud-metadata-json",
+            '{"cloud_provider": "google_colab", "trigger_event": "new_features_ready"}',
+        ]
+    )
+    assert args.compute_backend == "colab_gpu"
+    assert args.executor == "google_colab_cli"
+    assert args.colab_gpu_type == "T4"
+    assert args.colab_session_name == "ct-colab-137-1"
+    assert args.colab_runtime_id == "colab-ct-colab-137-1"
+    assert json.loads(args.cloud_metadata_json) == {
+        "cloud_provider": "google_colab",
+        "trigger_event": "new_features_ready",
+    }
