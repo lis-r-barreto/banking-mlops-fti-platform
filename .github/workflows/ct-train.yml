@@ -88,9 +88,7 @@ jobs:
           PULLED="false"
           if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ] && [ -f dvc.lock ]; then
             uv run --with dvc dvc remote add -f origin "https://dagshub.com/${GITHUB_REPOSITORY}.dvc"
-            uv run --with dvc dvc remote modify origin --local auth basic
-            uv run --with dvc dvc remote modify origin --local user "$DAGSHUB_USER"
-            uv run --with dvc dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+            python .github/scripts/write_dvc_credentials.py
             if uv run --with dvc dvc pull -r origin; then
               PULLED="true"
             fi
@@ -148,14 +146,25 @@ jobs:
           # Colab exports matplotlib_inline, which the project venv does not install.
           export MPLBACKEND=Agg
 
+          TAR_PATHS=(src feature_repo configs params.yaml pyproject.toml uv.lock dvc.yaml)
+          if [ -f dvc.lock ]; then
+            TAR_PATHS+=(dvc.lock)
+          fi
           tar -czf "${{ runner.temp }}/colab_repo.tar.gz" \
             --exclude='.git' --exclude='.venv' --exclude='__pycache__' \
             --exclude='.mypy_cache' --exclude='.pytest_cache' --exclude='.ruff_cache' \
-            --exclude='artifacts' --exclude='mlruns' --exclude='data' \
-            src feature_repo configs params.yaml pyproject.toml uv.lock dvc.yaml
+            --exclude='artifacts' --exclude='mlruns' \
+            "${TAR_PATHS[@]}"
 
           colab --auth adc new -s "$COLAB_SESSION_NAME" --gpu "$COLAB_GPU_TYPE"
           colab --auth adc upload -s "$COLAB_SESSION_NAME" "${{ runner.temp }}/colab_repo.tar.gz" /content/colab_repo.tar.gz
+
+          COLAB_RUNTIME_ID=$(colab --auth adc status -s "$COLAB_SESSION_NAME" | awk '{print $2}')
+          SECRETS_FILE="${{ runner.temp }}/colab_env.json"
+          python3 -c 'import json, os; print(json.dumps({"MLFLOW_TRACKING_USERNAME": os.environ["DAGSHUB_USER"], "MLFLOW_TRACKING_PASSWORD": os.environ["DAGSHUB_TOKEN"]}))' > "$SECRETS_FILE"
+          chmod 600 "$SECRETS_FILE"
+          colab --auth adc upload -s "$COLAB_SESSION_NAME" "$SECRETS_FILE" /content/colab_env.json
+          rm -f "$SECRETS_FILE"
 
           TRACKING_URI=""
           if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ]; then
@@ -167,12 +176,11 @@ jobs:
           colab --auth adc exec -s "$COLAB_SESSION_NAME" --timeout 0 \
             --env COLAB_SESSION_NAME="$COLAB_SESSION_NAME" \
             --env COLAB_GPU_TYPE="$COLAB_GPU_TYPE" \
+            --env COLAB_RUNTIME_ID="$COLAB_RUNTIME_ID" \
             --env TARGET_MODEL="$TARGET_MODEL" \
             --env NUM_BOOST_ROUND="$NUM_BOOST_ROUND" \
             --env MLFLOW_ENVIRONMENT="$MLFLOW_ENVIRONMENT" \
             --env MLFLOW_TRACKING_URI="$TRACKING_URI" \
-            --env MLFLOW_TRACKING_USERNAME="$DAGSHUB_USER" \
-            --env MLFLOW_TRACKING_PASSWORD="$DAGSHUB_TOKEN" \
             --env TRIGGER_EVENT="$TRIGGER_EVENT" \
             --env GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             -f .github/scripts/colab_train.py

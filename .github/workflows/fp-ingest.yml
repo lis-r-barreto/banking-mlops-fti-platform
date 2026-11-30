@@ -89,9 +89,7 @@ jobs:
             exit 0
           fi
           uv run --with dvc dvc remote add -f origin "https://dagshub.com/${GITHUB_REPOSITORY}.dvc"
-          uv run --with dvc dvc remote modify origin --local auth basic
-          uv run --with dvc dvc remote modify origin --local user "$DAGSHUB_USER"
-          uv run --with dvc dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+          python .github/scripts/write_dvc_credentials.py
           uv run --with dvc dvc commit -f feast_apply feature_ingest
           uv run --with dvc dvc push -r origin
           echo "pushed=true" >> "$GITHUB_OUTPUT"
@@ -118,17 +116,12 @@ jobs:
       - name: Dispatch new_features_ready or drift_detected
         uses: actions/github-script@v7
         env:
-          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
           DVC_PUSHED: ${{ steps.dvc_push.outputs.pushed }}
         with:
           github-token: ${{ secrets.GH_DISPATCH_TOKEN }}
           script: |
             const fs = require("node:fs");
             const { owner, repo } = context.repo;
-            if (!process.env.GH_DISPATCH_TOKEN) {
-              core.setFailed("GH_DISPATCH_TOKEN secret is required to dispatch repository events.");
-              return;
-            }
             const summary = JSON.parse(fs.readFileSync("ingest_summary.json", "utf8"));
             const eventType = summary.drift_detected ? "drift_detected" : "new_features_ready";
             let dvcLock = "";

@@ -6,8 +6,10 @@ import json
 import os
 import subprocess
 import sys
+from pathlib import Path
 
 REPO = "/content/repo"
+ENV_FILE = "/content/colab_env.json"
 
 
 def run(cmd: str, env: dict[str, str]) -> None:
@@ -17,21 +19,39 @@ def run(cmd: str, env: dict[str, str]) -> None:
         raise SystemExit(proc.returncode)
 
 
+def load_remote_env(env: dict[str, str]) -> None:
+    path = Path(ENV_FILE)
+    if not path.exists():
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        print("Could not read remote env file; MLflow credentials may be missing.", flush=True)
+        return
+    if isinstance(data, dict):
+        for key in ("MLFLOW_TRACKING_USERNAME", "MLFLOW_TRACKING_PASSWORD"):
+            value = data.get(key)
+            if isinstance(value, str) and value:
+                env[key] = value
+    path.unlink(missing_ok=True)
+
+
 def main() -> int:
     env = os.environ.copy()
     env["UV_PYTHON"] = "3.12"
     env["MPLBACKEND"] = "Agg"
+    load_remote_env(env)
 
-    run("rm -rf /content/repo && mkdir -p /content/repo", env)
-    run("tar -xzf /content/colab_repo.tar.gz -C /content/repo", env)
-    run("cd /content/repo && pip install -q uv", env)
-    run("cd /content/repo && UV_PYTHON=3.12 uv sync --frozen --extra feature --extra train", env)
+    run(f"rm -rf {REPO} && mkdir -p {REPO}", env)
+    run(f"tar -xzf /content/colab_repo.tar.gz -C {REPO}", env)
+    run(f"cd {REPO} && pip install -q uv", env)
+    run(f"cd {REPO} && UV_PYTHON=3.12 uv sync --frozen --extra feature --extra train", env)
 
     parquet = f"{REPO}/feature_repo/data/credit_applications.parquet"
     if not os.path.exists(parquet):
-        run("cd /content/repo && UV_PYTHON=3.12 uv run feast -c feature_repo apply", env)
+        run(f"cd {REPO} && UV_PYTHON=3.12 uv run feast -c feature_repo apply", env)
         run(
-            "cd /content/repo && UV_PYTHON=3.12 uv run python -m banking_fti.features.pipeline "
+            f"cd {REPO} && UV_PYTHON=3.12 uv run python -m banking_fti.features.pipeline "
             "--repo-path feature_repo --data-dir feature_repo/data "
             "--data-source simulator --incremental-batches 1",
             env,
@@ -45,6 +65,7 @@ def main() -> int:
         }
     )
     session = env.get("COLAB_SESSION_NAME", "colab")
+    runtime_id = env.get("COLAB_RUNTIME_ID") or f"colab-{session}"
     train = [
         "uv",
         "run",
@@ -70,7 +91,7 @@ def main() -> int:
         "--colab-session-name",
         session,
         "--colab-runtime-id",
-        f"colab-{session}",
+        runtime_id,
         "--cloud-metadata-json",
         metadata,
         "--mlflow-tracking-uri",
