@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -95,3 +96,11 @@ def test_colab_train_runner_script_exists_and_compiles() -> None:
     path = _REPO_ROOT / ".github" / "scripts" / "colab_train.py"
     assert path.exists()
     compile(path.read_text(encoding="utf-8"), str(path), "exec")
+
+
+def test_ct_train_cpu_fallback_shell_is_syntactically_valid() -> None:
+    wf = _load_workflow("ct-train.yml")
+    steps = wf["jobs"]["continuous-train"]["steps"]
+    step = next(s for s in steps if s.get("name", "").startswith("Run local CPU fallback"))
+    proc = subprocess.run(["bash", "-n"], input=step["run"], text=True, capture_output=True)
+    assert proc.returncode == 0, proc.stderr

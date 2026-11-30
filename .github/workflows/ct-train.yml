@@ -204,7 +204,7 @@ jobs:
           else
             TRACKING_URI="sqlite:///mlflow_ct.db"
           fi
-          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))'
+          CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))')
 
           uv run python -m banking_fti.training.pipeline \
             --repo-path feature_repo \
