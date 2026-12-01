@@ -1,4 +1,4 @@
-.PHONY: install lint format-check typecheck test check fetch-data up down notebook feast-ui train serve-batch mlflow
+.PHONY: install lint format-check typecheck test check fetch-data up down notebook feast-ui train serve-batch mlflow clean
 
 install:
 	uv sync --extra feature --extra train --extra dev
@@ -40,3 +40,8 @@ serve-batch:
 
 mlflow:
 	docker compose up -d mlflow
+
+clean:
+	rm -rf .coverage .pytest_cache .mypy_cache .ruff_cache htmlcov mlruns artifacts || true
+	find . -type d -name __pycache__ -prune -exec rm -rf {} + || true
+	find . -type d -name .ipynb_checkpoints -prune -exec rm -rf {} + || true

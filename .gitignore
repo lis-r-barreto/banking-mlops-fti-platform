@@ -97,6 +97,8 @@ SPEC.md
 .scratch/
 .mypy_cache/
 .ruff_cache/
+# DVC local credentials (never commit)
+.dvc/config.local
 .dvc/tmp/
 data/raw/
 feature_repo/data/

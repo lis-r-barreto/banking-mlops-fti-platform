@@ -289,3 +289,62 @@ def test_run_stage1_ingestion_rejects_invalid_data_source_before_io(
             data_dir=tmp_path / "feast_data",
             data_source=invalid_source,
         )
+
+
+def test_run_stage1_ingestion_uses_injected_feature_store(tmp_path: Path) -> None:
+    store = InMemoryFeatureStore()
+    repo_path = tmp_path / "feature_repo"
+    data_dir = tmp_path / "feast_data"
+
+    summary = run_stage1_ingestion(
+        repo_path=repo_path,
+        data_dir=data_dir,
+        data_source="simulator",
+        num_customers=20,
+        backfill_days=10,
+        incremental_batches=1,
+        feature_store=store,
+    )
+
+    assert summary.data_source == "simulator"
+    assert summary.batches_run == 2
+    assert summary.repo_path == str(repo_path)
+    assert summary.data_dir == str(data_dir)
+    for group_name, contract in FEATURE_GROUP_CONTRACTS.items():
+        assert summary.rows_written[group_name] > 0
+        assert store.get_schema_hash(group_name) == contract.schema_hash()
+        assert not store.read_feature_group(group_name).empty
+
+
+def test_run_stage1_ingestion_uses_injected_feature_pipeline(tmp_path: Path) -> None:
+    store = InMemoryFeatureStore()
+    emitted: list[FeaturePipelineEvent] = []
+    pipeline = FeaturePipeline(feature_store=store, event_sink=emitted.append)
+
+    summary = run_stage1_ingestion(
+        repo_path=tmp_path / "feature_repo",
+        data_dir=tmp_path / "feast_data",
+        data_source="simulator",
+        num_customers=20,
+        backfill_days=10,
+        incremental_batches=0,
+        feature_pipeline=pipeline,
+    )
+
+    assert summary.batches_run == 1
+    assert [event.event_type for event in emitted] == ["new_features_ready"]
+    assert not store.read_feature_group("credit_applications").empty
+
+
+def test_run_stage1_ingestion_rejects_both_injected_adapters(tmp_path: Path) -> None:
+    store = InMemoryFeatureStore()
+    pipeline = FeaturePipeline(feature_store=store)
+
+    with pytest.raises(ValueError, match="either feature_store or feature_pipeline"):
+        run_stage1_ingestion(
+            repo_path=tmp_path / "feature_repo",
+            data_dir=tmp_path / "feast_data",
+            data_source="simulator",
+            feature_store=store,
+            feature_pipeline=pipeline,
+        )

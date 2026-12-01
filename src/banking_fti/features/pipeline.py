@@ -406,16 +406,24 @@ def run_stage1_ingestion(
     seed: int = 42,
     incremental_batches: int = 1,
     simulate_drift: bool = False,
+    feature_store: FeatureStore | None = None,
+    feature_pipeline: FeaturePipeline | None = None,
 ) -> Stage1IngestionSummary:
-    """Run deterministic Stage 1 backfill and incremental batches into FeastFeatureStore."""
+    """Run deterministic Stage 1 backfill and incremental batches.
+
+    The Feast-backed FeatureStore and FeaturePipeline are constructed by default.
+    Orchestration and tests may inject either a FeatureStore or a fully configured
+    FeaturePipeline instead.
+    """
     if data_source not in _VALID_DATA_SOURCES:
         raise ValueError(
             f"Invalid data_source {data_source!r}; expected one of {_VALID_DATA_SOURCES}."
         )
     if incremental_batches < 0:
         raise ValueError("incremental_batches must be >= 0.")
+    if feature_store is not None and feature_pipeline is not None:
+        raise ValueError("Provide either feature_store or feature_pipeline, not both.")
 
-    from banking_fti.adapters.feast_store import FeastFeatureStore
     from banking_fti.features.csv_loader import (
         generate_incremental_from_backfill,
         has_tutorial_csvs,
@@ -430,8 +438,20 @@ def run_stage1_ingestion(
     else:
         resolved_source = data_source
 
-    store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
-    pipeline = FeaturePipeline(feature_store=store)
+    store: FeatureStore | None = feature_store
+    resolved_repo_path = str(repo_path)
+    resolved_data_dir = str(data_dir) if data_dir is not None else ""
+    if feature_pipeline is not None:
+        pipeline = feature_pipeline
+    elif store is not None:
+        pipeline = FeaturePipeline(feature_store=store)
+    else:
+        from banking_fti.adapters.feast_store import FeastFeatureStore
+
+        feast_store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
+        pipeline = FeaturePipeline(feature_store=feast_store)
+        resolved_repo_path = str(feast_store.repo_path)
+        resolved_data_dir = str(feast_store.data_dir)
 
     if resolved_source == "csv":
         backfill = load_tutorial_csv_backfill(resolved_raw_dir)
@@ -493,8 +513,8 @@ def run_stage1_ingestion(
         group_name: receipt.schema_hash for group_name, receipt in latest_result.receipts.items()
     }
     return Stage1IngestionSummary(
-        repo_path=str(store.repo_path),
-        data_dir=str(store.data_dir),
+        repo_path=resolved_repo_path,
+        data_dir=resolved_data_dir,
         data_source=resolved_source,
         batches_run=1 + incremental_batches,
         drift_detected=any_drift,

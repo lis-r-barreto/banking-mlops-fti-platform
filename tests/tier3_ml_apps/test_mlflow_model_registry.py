@@ -44,6 +44,14 @@ def _candidate(
     run_id: str = "pipe-run-1",
     feature_view_version: str = "v1",
     roc_auc: float = 0.85,
+    colab_gpu_type: str | None = None,
+    colab_session_name: str | None = None,
+    colab_runtime_id: str | None = None,
+    cloud_provider: str | None = None,
+    cloud_trigger_event: str | None = None,
+    cloud_workflow_run_id: str | None = None,
+    compute_backend: str | None = None,
+    executor: str | None = None,
 ) -> RegisteredModel:
     native, onnx, preproc = _make_artifacts(artifact_dir, tag)
     return RegisteredModel(
@@ -62,8 +70,8 @@ def _candidate(
         git_sha="deadbeef1234",
         dvc_lock_hash="dvc-lock-hash-5678",
         pipeline_version="v0.1.0",
-        compute_backend="cpu",
-        executor="pytest_sqlite",
+        compute_backend=compute_backend or "cpu",
+        executor=executor or "pytest_sqlite",
         timestamp_start="2026-01-15T11:59:00+00:00",
         timestamp_end="2026-01-15T12:00:00+00:00",
         metrics={
@@ -71,6 +79,12 @@ def _candidate(
             "default_recall": 0.78,
             "brier_score": 0.12,
         },
+        colab_gpu_type=colab_gpu_type,
+        colab_session_name=colab_session_name,
+        colab_runtime_id=colab_runtime_id,
+        cloud_provider=cloud_provider,
+        cloud_trigger_event=cloud_trigger_event,
+        cloud_workflow_run_id=cloud_workflow_run_id,
     )
 
 
@@ -139,6 +153,46 @@ def test_mlflow_registry_register_fetch_lineage_and_restore_artifacts_offline(
     assert run.data.tags["environment"] == "hom"
     assert run.data.tags["git_sha"] == "deadbeef1234"
     assert not (_REPO_ROOT / "mlruns").exists()
+
+
+def test_mlflow_registry_logs_colab_cloud_provenance_lineage(tmp_path: Path) -> None:
+    tracking_uri = f"sqlite:///{tmp_path / 'mlflow.db'}"
+    registry = MlflowModelRegistry(tracking_uri=tracking_uri, environment="prd")
+
+    colab_candidate = _candidate(
+        tmp_path / "art_colab",
+        tag="colab_v1",
+        run_id="colab-run-1",
+        compute_backend="colab_gpu",
+        executor="google_colab_cli",
+        colab_gpu_type="T4",
+        colab_session_name="ct-colab-137-1",
+        colab_runtime_id="colab-ct-colab-137-1",
+        cloud_provider="google_colab",
+        cloud_trigger_event="new_features_ready",
+        cloud_workflow_run_id="137",
+    )
+    registered = registry.register_challenger(colab_candidate)
+
+    assert registered.cloud_provider == "google_colab"
+    assert registered.compute_backend == "colab_gpu"
+    assert registered.executor == "google_colab_cli"
+
+    client = MlflowClient(tracking_uri=tracking_uri)
+    run = client.get_run(registered.run_id)
+    assert run.data.tags["cloud_provider"] == "google_colab"
+    assert run.data.tags["colab_gpu_type"] == "T4"
+    assert run.data.tags["colab_session_name"] == "ct-colab-137-1"
+    assert run.data.tags["colab_runtime_id"] == "colab-ct-colab-137-1"
+    assert run.data.tags["cloud_trigger_event"] == "new_features_ready"
+    assert run.data.tags["cloud_workflow_run_id"] == "137"
+
+    fetched = registry.get_challenger("credit_risk_batch")
+    assert fetched is not None
+    assert fetched.cloud_provider == "google_colab"
+    assert fetched.colab_gpu_type == "T4"
+    assert fetched.colab_session_name == "ct-colab-137-1"
+    assert fetched.colab_runtime_id == "colab-ct-colab-137-1"
 
 
 def test_mlflow_registry_missing_artifact_raises_file_not_found(tmp_path: Path) -> None:

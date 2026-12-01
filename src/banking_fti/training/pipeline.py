@@ -11,10 +11,11 @@ import json
 import os
 import subprocess
 import tempfile
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any, cast
 
 import lightgbm as lgb
@@ -51,7 +52,7 @@ class TrainingResult:
     gate_passed: bool
     holdout_auc: float
     holdout_recall: float
-    brier: float
+    brier_score: float
     onnx_max_abs_diff: float | None
     parity_pass: bool | None
     champion_version: int | None
@@ -70,6 +71,12 @@ class TrainingResult:
     gate_reasons: tuple[str, ...] = ()
     artifact_dir: str | None = None
     registry_backend: str = "in_memory"
+    cloud_provider: str = "local"
+    trigger_event: str = "local"
+    workflow_run_id: str | None = None
+    colab_gpu_type: str | None = None
+    colab_session_name: str | None = None
+    colab_runtime_id: str | None = None
 
     def to_dict(self) -> dict[str, object]:
         """Serialize training result into a JSON-compatible dictionary."""
@@ -78,7 +85,7 @@ class TrainingResult:
             "gate_passed": self.gate_passed,
             "holdout_auc": self.holdout_auc,
             "holdout_recall": self.holdout_recall,
-            "brier": self.brier,
+            "brier_score": self.brier_score,
             "onnx_max_abs_diff": self.onnx_max_abs_diff,
             "parity_pass": self.parity_pass,
             "champion_version": self.champion_version,
@@ -97,6 +104,12 @@ class TrainingResult:
             "gate_reasons": list(self.gate_reasons),
             "artifact_dir": self.artifact_dir,
             "registry_backend": self.registry_backend,
+            "cloud_provider": self.cloud_provider,
+            "trigger_event": self.trigger_event,
+            "workflow_run_id": self.workflow_run_id,
+            "colab_gpu_type": self.colab_gpu_type,
+            "colab_session_name": self.colab_session_name,
+            "colab_runtime_id": self.colab_runtime_id,
         }
 
 
@@ -116,6 +129,10 @@ class TrainingPipeline:
         executor: str = "local_python",
         pipeline_version: str = "v0.1.0",
         dvc_lock_path: str | Path | None = None,
+        colab_gpu_type: str | None = None,
+        colab_session_name: str | None = None,
+        colab_runtime_id: str | None = None,
+        cloud_metadata: Mapping[str, str] | None = None,
     ) -> None:
         self.feature_store = feature_store
         self.model_registry = model_registry
@@ -127,6 +144,15 @@ class TrainingPipeline:
         self._executor = executor
         self._pipeline_version = pipeline_version
         self._dvc_lock_path = Path(dvc_lock_path) if dvc_lock_path is not None else Path("dvc.lock")
+        self._colab_gpu_type = colab_gpu_type
+        self._colab_session_name = colab_session_name
+        self._colab_runtime_id = colab_runtime_id
+        self._cloud_metadata = (
+            MappingProxyType(dict(cloud_metadata)) if cloud_metadata else MappingProxyType({})
+        )
+        self._cloud_provider = str(self._cloud_metadata.get("cloud_provider") or "local")
+        self._trigger_event = str(self._cloud_metadata.get("trigger_event") or "local")
+        self._workflow_run_id = self._cloud_metadata.get("workflow_run_id")
         self.preprocessor = TabularPreprocessor()
         self._native_model: lgb.LGBMClassifier | None = None
         self._onnx_session: ort.InferenceSession | None = None
@@ -486,6 +512,12 @@ class TrainingPipeline:
             executor=self._executor,
             timestamp_start=started_at,
             timestamp_end=ended_at,
+            colab_gpu_type=self._colab_gpu_type,
+            colab_session_name=self._colab_session_name,
+            colab_runtime_id=self._colab_runtime_id,
+            cloud_provider=self._cloud_provider,
+            cloud_trigger_event=self._trigger_event,
+            cloud_workflow_run_id=self._workflow_run_id,
             metrics={
                 "roc_auc": gate_result.roc_auc,
                 "default_recall": gate_result.default_recall,
@@ -528,7 +560,7 @@ class TrainingPipeline:
             gate_passed=gate_result.passed,
             holdout_auc=gate_result.roc_auc,
             holdout_recall=gate_result.default_recall,
-            brier=gate_result.brier_score,
+            brier_score=gate_result.brier_score,
             onnx_max_abs_diff=gate_result.onnx_max_abs_diff,
             parity_pass=gate_result.parity_passed,
             champion_version=champion_version,
@@ -547,6 +579,12 @@ class TrainingPipeline:
             gate_reasons=gate_result.reasons,
             artifact_dir=artifact_dir,
             registry_backend=self._registry_backend_name(),
+            cloud_provider=self._cloud_provider,
+            trigger_event=self._trigger_event,
+            workflow_run_id=self._workflow_run_id,
+            colab_gpu_type=self._colab_gpu_type,
+            colab_session_name=self._colab_session_name,
+            colab_runtime_id=self._colab_runtime_id,
         )
 
     @staticmethod
@@ -583,7 +621,7 @@ class TrainingPipeline:
             gate_passed=False,
             holdout_auc=0.0,
             holdout_recall=0.0,
-            brier=1.0,
+            brier_score=1.0,
             onnx_max_abs_diff=None,
             parity_pass=None,
             champion_version=None,
@@ -592,6 +630,12 @@ class TrainingPipeline:
             dataset_sha256="",
             promoted=False,
             registry_backend=self._registry_backend_name(),
+            cloud_provider=self._cloud_provider,
+            trigger_event=self._trigger_event,
+            workflow_run_id=self._workflow_run_id,
+            colab_gpu_type=self._colab_gpu_type,
+            colab_session_name=self._colab_session_name,
+            colab_runtime_id=self._colab_runtime_id,
         )
 
     def _registry_backend_name(self) -> str:
@@ -620,24 +664,40 @@ def run_stage1_training(
     mlflow_tracking_uri: str | None = None,
     mlflow_experiment: str = "banking_fti",
     mlflow_environment: str = "local",
+    colab_gpu_type: str | None = None,
+    colab_session_name: str | None = None,
+    colab_runtime_id: str | None = None,
+    cloud_metadata: Mapping[str, str] | None = None,
+    feature_store: FeatureStore | None = None,
+    model_registry: ModelRegistry | None = None,
 ) -> TrainingResult:
-    """Run Stage 1 Training Pipeline against FeastFeatureStore and configured ModelRegistry."""
-    from banking_fti.adapters.feast_store import FeastFeatureStore
-    from banking_fti.adapters.in_memory_model_registry import InMemoryModelRegistry
+    """Run Stage 1 Training Pipeline against the configured FeatureStore and ModelRegistry.
 
-    store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
-    resolved_uri = (mlflow_tracking_uri or "").strip()
-    registry: ModelRegistry
-    if resolved_uri:
-        from banking_fti.adapters.mlflow_registry import MlflowModelRegistry
+    The Feast FeatureStore and MLflow/in-memory ModelRegistry are constructed by
+    default. Orchestration and tests may inject either collaborator instead.
+    """
+    store = feature_store
+    if store is None:
+        from banking_fti.adapters.feast_store import FeastFeatureStore
 
-        registry = MlflowModelRegistry(
-            tracking_uri=resolved_uri,
-            experiment_name=mlflow_experiment,
-            environment=mlflow_environment,
-        )
-    else:
-        registry = InMemoryModelRegistry()
+        store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
+
+    registry = model_registry
+    if registry is None:
+        resolved_uri = (mlflow_tracking_uri or "").strip()
+        if resolved_uri:
+            from banking_fti.adapters.mlflow_registry import MlflowModelRegistry
+
+            registry = MlflowModelRegistry(
+                tracking_uri=resolved_uri,
+                experiment_name=mlflow_experiment,
+                environment=mlflow_environment,
+            )
+        else:
+            from banking_fti.adapters.in_memory_model_registry import InMemoryModelRegistry
+
+            registry = InMemoryModelRegistry()
+
     pipeline = TrainingPipeline(
         feature_store=store,
         model_registry=registry,
@@ -645,6 +705,10 @@ def run_stage1_training(
         artifact_dir=artifact_dir,
         compute_backend=compute_backend,
         executor=executor,
+        colab_gpu_type=colab_gpu_type,
+        colab_session_name=colab_session_name,
+        colab_runtime_id=colab_runtime_id,
+        cloud_metadata=cloud_metadata,
     )
     return pipeline.train(
         test_size=test_size,
@@ -699,6 +763,26 @@ def _build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Exit with code 1 if the model validation gate blocks promotion.",
     )
+    parser.add_argument(
+        "--colab-gpu-type",
+        default=None,
+        help="Google Colab GPU type for headless cloud training (e.g. T4).",
+    )
+    parser.add_argument(
+        "--colab-session-name",
+        default=None,
+        help="Google Colab runtime session name for headless cloud training.",
+    )
+    parser.add_argument(
+        "--colab-runtime-id",
+        default=None,
+        help="Google Colab runtime id for headless cloud training.",
+    )
+    parser.add_argument(
+        "--cloud-metadata-json",
+        default=None,
+        help="JSON cloud execution metadata for the training run.",
+    )
     return parser
 
 
@@ -718,6 +802,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         mlflow_tracking_uri=args.mlflow_tracking_uri,
         mlflow_experiment=args.mlflow_experiment,
         mlflow_environment=args.mlflow_environment,
+        colab_gpu_type=args.colab_gpu_type,
+        colab_session_name=args.colab_session_name,
+        colab_runtime_id=args.colab_runtime_id,
+        cloud_metadata=cast(Mapping[str, str], json.loads(args.cloud_metadata_json))
+        if args.cloud_metadata_json
+        else None,
     )
     print(json.dumps(result.to_dict(), sort_keys=True))
     if args.require_promotion and not result.promoted:

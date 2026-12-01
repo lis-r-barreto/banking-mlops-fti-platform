@@ -1,12 +1,17 @@
-name: Pipeline CI & Feature PR Promotion
+name: CI - Quality Gate & Feature PR
 
 on:
   push:
     branches:
       - "feature/**"
+      - "develop"
+      - "release/v*"
+      - "main"
   pull_request:
     branches:
       - "develop"
+      - "release/v*"
+      - "main"
   workflow_dispatch:
 
 permissions:
@@ -42,7 +47,17 @@ jobs:
           HEAD_BRANCH: ${{ github.head_ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
         run: |
-          uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH"
+          case "$HEAD_BRANCH" in
+            develop|main)
+              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-protected
+              ;;
+            release/v*)
+              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-release
+              ;;
+            *)
+              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH"
+              ;;
+          esac
           uv run python -m banking_fti.governance.cli validate-commits --pr-title "$PR_TITLE"
 
   governance-and-quality:
@@ -64,16 +79,27 @@ jobs:
       - name: Sync dev dependencies
         run: uv sync --extra feature --extra train --extra dev
 
-      - name: Validate Conventional Branch 1.0.0 (feature/*-only)
+      - name: Validate Conventional Branch 1.0.0
         env:
           HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
-        run: uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH"
+        run: |
+          case "$HEAD_BRANCH" in
+            develop|main)
+              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-protected
+              ;;
+            release/v*)
+              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-release
+              ;;
+            *)
+              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH"
+              ;;
+          esac
 
       - name: Run quality checks and offline pytest
         run: make check
 
   open-develop-pr:
-    name: Auto-Open PR (feature/* -> develop, Manual Merge)
+    name: "Open PR: feature/* -> develop (manual merge)"
     needs: governance-and-quality
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')
     runs-on: ubuntu-latest
