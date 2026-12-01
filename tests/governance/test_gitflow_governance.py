@@ -590,35 +590,6 @@ def test_cli_plan_promotion_and_resolve_release_tag(
     assert capsys.readouterr().out.strip() == ""
 
 
-def test_cd_pipeline_workflow_tags_main_releases_and_excludes_merged_release_branches() -> None:
-    repo_root = Path(__file__).resolve().parents[2]
-    workflow = yaml.safe_load(
-        (repo_root / ".github" / "workflows" / "cd-pipeline.yml").read_text(encoding="utf-8")
-    )
-    push_branches = workflow[True]["push"]["branches"]
-    assert "main" in push_branches
-
-    jobs = workflow["jobs"]
-    open_release_steps = "\n".join(
-        str(step.get("with", {}).get("script", "")) for step in jobs["open-release-pr"]["steps"]
-    )
-    assert "--merged-release-branches-json" in open_release_steps
-    assert "--main-commit-range" in open_release_steps
-    assert '"branch", "-r", "--merged", "origin/main"' in open_release_steps
-
-    assert "tag-release" in jobs
-    tag_job = jobs["tag-release"]
-    assert tag_job["if"] == "github.ref == 'refs/heads/main'"
-    assert tag_job["permissions"]["contents"] == "write"
-    tag_steps_text = "\n".join(
-        str(step.get("run", "")) + "\n" + str(step.get("with", {}).get("script", ""))
-        for step in tag_job["steps"]
-    )
-    assert "resolve-release-tag" in tag_steps_text
-    assert "refs/tags/" in tag_steps_text
-    assert "deleteRef" not in tag_steps_text
-
-
 def test_plan_develop_to_release_pr_bumps_past_released_main_commits_when_branch_deleted() -> None:
     plan = plan_develop_to_release_pr(
         latest_main_tag="v0.1.0",
@@ -748,7 +719,7 @@ def _open_release_pr_script() -> str:
     """Return the github-script body for the open-release-pr job."""
     repo_root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
-        (repo_root / ".github" / "workflows" / "cd-pipeline.yml").read_text(encoding="utf-8")
+        (repo_root / ".github" / "workflows" / "promotion.yml").read_text(encoding="utf-8")
     )
     script = ""
     for step in workflow["jobs"]["open-release-pr"]["steps"]:

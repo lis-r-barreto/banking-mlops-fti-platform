@@ -6,17 +6,35 @@ Production-oriented banking ML platform combining the [**Hopsworks FTI (Feature 
 
 - **Multi-Model Cross-Feature Reuse:** Both **Batch Credit Risk (`credit_risk_batch` — LightGBM -> ONNX)** and **Real-Time Fraud Detection (`fraud_online` — XGBoost -> ONNX)** consume shared customer profile and strictly causal `t - 1` rolling card-window aggregations from a unified **Feast Feature Store**.
 - **Strict FTI Decoupling & Unified Serving:** Training pipelines read point-in-time joins solely from the Feature Store and export models alongside train-split-only preprocessors to **ONNX Runtime** (`<150 MB` serving RSS, zero training libraries in Feature or Inference runtimes).
-- **Zero-Cost Cloud & Local Reproducibility:** Engineered around DVC + DagsHub MLflow 3, Feast (Offline Parquet + Neon Serverless Postgres Online Store), Google Colab CLI GPU Continuous Training, Render Free Tier, and GitHub Pages — with 1-command local Docker Compose reproduction requiring zero cloud credentials.
+- **Local-First Reproducibility:** The FTI stack runs with 1-command Docker Compose (Feast Offline Parquet, local MLflow, LightGBM -> ONNX training, ONNX batch inference) with zero cloud credentials. GitHub Actions is a quality gate only; Continuous Training and synchronized rollback are local responsibilities (see issue #53).
 
-## PoC-First 4-Stage Roadmap
+## Current Direction
 
-| Stage | Scope | Status |
-| :--- | :--- | :--- |
-| **Day-0** | Banking GitFlow CI, Conventional Branch/Commits, SemVer & Auto-PR Chain (`00`) | Implemented |
-| **Stage 1** | Local PoC — `credit_risk_batch` (`F -> T -> I-Batch`, Feast Offline, MLflow, Docker) | Planned |
-| **Stage 2** | Cloud PoC — `credit_risk_batch` (`dev/hom/prd`, Colab GPU CT, GitHub Pages, Rollback) | Planned |
-| **Stage 3** | Local Expansion — `fraud_online` (Feast Online Store, FastAPI ONNX API, Dual Stack) | Planned |
-| **Stage 4** | Cloud `fraud_online` (Neon `hom`/`prd`, Render SLA), Dual Evidently Drift & Showcase | Planned |
+The platform is pivoting to local-first Continuous Training orchestration (Apache Airflow `LocalExecutor` + Feast + MLflow + local serving). The cloud-first Stage 2/4 orchestration path is superseded; see issue #53.
+
+| Area | Status |
+| :--- | :--- |
+| **Day-0** Banking GitFlow CI, Conventional Branch/Commits, SemVer & Auto-PR Chain | Implemented |
+| **Stage 1** Local FTI — `credit_risk_batch` (`F -> T -> I-Batch`, Feast Offline, MLflow, Docker) | Implemented |
+| **Local CT orchestration** — Airflow DAGs, local promotion, local rollback | In progress (#54–#61) |
+| **Cloud deployment** — Colab/DagsHub/Neon/Render/GitHub Pages | Deferred (design only) |
+
+## CI/CD Posture
+
+GitHub Actions is a quality gate only: branch/commit governance, lint, format check, strict typecheck, offline tests, and non-deploying PR promotion. It does not train, retrain, promote, deploy, or roll back models. Continuous Training and synchronized rollback are local responsibilities; see issue #53.
+
+## Local CT & Rollback
+
+Continuous Training and synchronized rollback are local responsibilities. The existing local FTI commands are available now:
+
+```bash
+make up          # start the local Feast, MLflow, train and serve-batch stack
+make train       # run the Training Pipeline
+make serve-batch # run batch inference
+make down        # stop the stack
+```
+
+The Airflow `LocalExecutor` CT orchestration and local synchronized rollback are being delivered under issue #53 and tickets #54–#61.
 
 ## Banking GitFlow & Contributor Rules
 
@@ -26,8 +44,9 @@ All contributors and automated agents follow strict English **Gitflow**, **Conve
 - **Commit headers & PR titles:** `<type>[optional scope][!]: <description>` in lowercase imperative English (`<= 72` chars, no trailing period).
 - **Automated PR promotion (manual merge mandatory):**
   1. `push` to `feature/*` -> `ci.yml` -> auto-opens PR `feature/* -> develop` (manual merge).
-  2. Merge to `develop` -> `cd-pipeline.yml` (`dev`) -> auto-opens PR `develop -> release/vX.Y.Z` (manual merge).
-  3. Merge to `release/vX.Y.Z` -> `cd-pipeline.yml` (`hom`) -> auto-opens PR `release/vX.Y.Z -> main` (manual merge).
+  2. Merge to `develop` -> `promotion.yml` -> auto-opens PR `develop -> release/vX.Y.Z` (manual merge).
+  3. Merge to `release/vX.Y.Z` -> `promotion.yml` -> auto-opens PR `release/vX.Y.Z -> main` (manual merge).
+  4. Merge to `main` -> `promotion.yml` -> auto-opens back-merge PR `main -> develop` (manual merge).
 
 ### GitHub Repository Settings & Branch Protection
 
@@ -35,14 +54,15 @@ All contributors and automated agents follow strict English **Gitflow**, **Conve
 - **No auto-merge:** Disable **Allow auto-merge** under **Settings -> General -> Pull Requests** so every promotion PR requires manual human review and merge.
 - **Branch protections / rulesets:**
   - `develop`: require PRs, require `Governance, Lint, Typecheck & Tests` (`ci.yml`), block direct/force pushes.
-  - `release/v*`: require PRs (`develop -> release/vX.Y.Z`), require `Dev Validation (develop -> dev)`, grant `GITHUB_TOKEN` / automation ruleset bypass to create `release/vX.Y.Z` from `main`, and delete merged release branches.
-  - `main`: require PRs (`release/vX.Y.Z -> main`), require `Homologation Validation (release/v* -> hom)`, block direct/force pushes, and configure GitHub Environments (`dev`, `hom`, `prd` with required reviewers on `prd` in Stage 2+).
+  - `release/v*`: require PRs (`develop -> release/vX.Y.Z`), require `Governance, Lint, Typecheck & Tests`, grant automation ruleset bypass to create `release/vX.Y.Z` from `main`, and delete merged release branches.
+  - `main`: require PRs (`release/vX.Y.Z -> main`), require `Governance, Lint, Typecheck & Tests`, block direct/force pushes.
 
 ## Local Development
 
 ```bash
 make install   # Install package + dev dependencies with uv
 make check     # Run ruff lint, ruff format check, strict mypy, and offline pytest
+make test      # Run the offline pytest suite in parallel (pytest-xdist)
 ```
 
 ## Architectural References
