@@ -4,13 +4,13 @@ install:
 	uv sync --extra feature --extra train --extra dev
 
 lint:
-	uv run ruff check src tests feature_repo
+	uv run ruff check src tests feature_repo .github/scripts
 
 format-check:
-	uv run ruff format --check src tests feature_repo
+	uv run ruff format --check src tests feature_repo .github/scripts
 
 typecheck:
-	uv run mypy src tests feature_repo
+	uv run mypy src tests feature_repo .github/scripts
 
 test:
 	uv run pytest

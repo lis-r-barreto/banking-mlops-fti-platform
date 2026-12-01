@@ -1,0 +1,115 @@
+name: Model CD (cd-model)
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: "Target model to score and publish"
+        required: false
+        type: choice
+        options:
+          - credit_risk_batch
+        default: credit_risk_batch
+  repository_dispatch:
+    types:
+      - model_promoted
+
+permissions:
+  contents: read
+
+concurrency:
+  group: cd-model-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  batch-score-and-publish:
+    name: Batch Score @champion & Publish GitHub Pages
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v4
+        with:
+          enable-cache: true
+
+      - name: Sync inference dependencies
+        run: uv sync --frozen --extra feature --extra serve
+
+      - name: Restore dvc.lock from fp-ingest dispatch
+        if: github.event_name == 'repository_dispatch'
+        run: python .github/scripts/restore_dvc_lock.py
+
+      - name: Pull DVC Offline Parquet from DagsHub (or bootstrap locally)
+        env:
+          DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
+          DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
+        run: |
+          PULLED="false"
+          if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ] && [ -f dvc.lock ]; then
+            uv run --with dvc dvc remote add -f origin "https://dagshub.com/${GITHUB_REPOSITORY}.dvc"
+            python .github/scripts/write_dvc_credentials.py
+            if uv run --with dvc dvc pull -r origin; then
+              PULLED="true"
+            fi
+          fi
+          if [ "$PULLED" != "true" ] || [ ! -f feature_repo/data/credit_applications.parquet ]; then
+            echo "Bootstrapping Offline Parquet via FeaturePipeline for CD scoring..."
+            uv run feast -c feature_repo apply
+            uv run python -m banking_fti.features.pipeline \
+              --repo-path feature_repo \
+              --data-dir feature_repo/data \
+              --data-source simulator \
+              --incremental-batches 1
+          fi
+
+      - name: Run batch credit risk scoring from @champion
+        env:
+          DISPATCH_MODEL: ${{ github.event.client_payload.model_name }}
+          INPUT_MODEL: ${{ inputs.model }}
+          DEFAULT_MODEL: credit_risk_batch
+          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
+          MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USER }}
+          MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
+          MLFLOW_ENVIRONMENT: prd
+        run: |
+          MODEL="${DISPATCH_MODEL:-${INPUT_MODEL:-$DEFAULT_MODEL}}"
+          uv run python -m banking_fti.inference.batch.credit_risk_scorer \
+            --config configs/credit_risk.yaml \
+            --repo-path feature_repo \
+            --data-dir feature_repo/data \
+            --output-dir artifacts/predictions/credit_risk_batch \
+            --model "$MODEL" \
+            --mlflow-tracking-uri "$MLFLOW_TRACKING_URI" \
+            --mlflow-experiment banking_fti \
+            --mlflow-environment "$MLFLOW_ENVIRONMENT"
+
+      - name: Assemble GitHub Pages static bundle
+        run: |
+          BUNDLE_DIR="artifacts/pages/credit_risk_batch"
+          mkdir -p "$BUNDLE_DIR"
+          cp artifacts/predictions/credit_risk_batch/portfolio_report.html "$BUNDLE_DIR/"
+          cp artifacts/predictions/credit_risk_batch/portfolio_summary.json "$BUNDLE_DIR/"
+          ls -la "$BUNDLE_DIR"
+
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: artifacts/pages/credit_risk_batch
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

@@ -546,3 +546,31 @@ def test_training_pipeline_cli_accepts_colab_cloud_context_flags() -> None:
         "cloud_provider": "google_colab",
         "trigger_event": "new_features_ready",
     }
+
+
+def test_train_result_extracts_json_from_banner_output() -> None:
+    from banking_fti.training.train_result import extract_result
+
+    output = 'View run x at: https://example\nView experiment at: https://example\n{"ok": true}\n'
+    assert extract_result(output) == '{"ok": true}'
+    assert extract_result("no json here") == "no json here"
+
+
+def test_train_result_main_writes_extracted_result(tmp_path: Path) -> None:
+    from banking_fti.training.train_result import main
+
+    log = tmp_path / "train.log"
+    destination = tmp_path / "train_result.json"
+    log.write_text('View run at: https://example\n{"promoted": true}\n', encoding="utf-8")
+    assert main(["--log", str(log), "--out", str(destination)]) == 0
+    assert json.loads(destination.read_text(encoding="utf-8")) == {"promoted": True}
+
+
+def test_train_result_main_strict_fails_when_no_json_result_is_present(tmp_path: Path) -> None:
+    from banking_fti.training.train_result import main
+
+    log = tmp_path / "train.log"
+    destination = tmp_path / "train_result.json"
+    log.write_text("training produced no result", encoding="utf-8")
+    assert main(["--log", str(log), "--out", str(destination), "--strict"]) == 1
+    assert not destination.exists()

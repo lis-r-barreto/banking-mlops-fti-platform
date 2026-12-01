@@ -76,6 +76,10 @@ jobs:
       - name: Sync feature and training dependencies
         run: uv sync --frozen --extra feature --extra train
 
+      - name: Restore dvc.lock from fp-ingest dispatch
+        if: github.event_name == 'repository_dispatch'
+        run: python .github/scripts/restore_dvc_lock.py
+
       - name: Pull DVC Offline Parquet from DagsHub (or bootstrap locally)
         env:
           DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
@@ -84,9 +88,7 @@ jobs:
           PULLED="false"
           if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ] && [ -f dvc.lock ]; then
             uv run --with dvc dvc remote add -f origin "https://dagshub.com/${GITHUB_REPOSITORY}.dvc"
-            uv run --with dvc dvc remote modify origin --local auth basic
-            uv run --with dvc dvc remote modify origin --local user "$DAGSHUB_USER"
-            uv run --with dvc dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+            python .github/scripts/write_dvc_credentials.py
             if uv run --with dvc dvc pull -r origin; then
               PULLED="true"
             fi
@@ -144,14 +146,25 @@ jobs:
           # Colab exports matplotlib_inline, which the project venv does not install.
           export MPLBACKEND=Agg
 
+          TAR_PATHS=(src feature_repo configs params.yaml pyproject.toml uv.lock dvc.yaml)
+          if [ -f dvc.lock ]; then
+            TAR_PATHS+=(dvc.lock)
+          fi
           tar -czf "${{ runner.temp }}/colab_repo.tar.gz" \
             --exclude='.git' --exclude='.venv' --exclude='__pycache__' \
             --exclude='.mypy_cache' --exclude='.pytest_cache' --exclude='.ruff_cache' \
-            --exclude='artifacts' --exclude='mlruns' --exclude='data' \
-            src feature_repo configs params.yaml pyproject.toml uv.lock dvc.yaml
+            --exclude='artifacts' --exclude='mlruns' \
+            "${TAR_PATHS[@]}"
 
           colab --auth adc new -s "$COLAB_SESSION_NAME" --gpu "$COLAB_GPU_TYPE"
           colab --auth adc upload -s "$COLAB_SESSION_NAME" "${{ runner.temp }}/colab_repo.tar.gz" /content/colab_repo.tar.gz
+
+          COLAB_RUNTIME_ID=$(colab --auth adc status -s "$COLAB_SESSION_NAME" | awk '/^\[/ {print $2; exit}')
+          SECRETS_FILE="${{ runner.temp }}/colab_env.json"
+          python3 -c 'import json, os; print(json.dumps({"MLFLOW_TRACKING_USERNAME": os.environ["DAGSHUB_USER"], "MLFLOW_TRACKING_PASSWORD": os.environ["DAGSHUB_TOKEN"]}))' > "$SECRETS_FILE"
+          chmod 600 "$SECRETS_FILE"
+          colab --auth adc upload -s "$COLAB_SESSION_NAME" "$SECRETS_FILE" /content/colab_env.json
+          rm -f "$SECRETS_FILE"
 
           TRACKING_URI=""
           if [ -n "$DAGSHUB_USER" ] && [ -n "$DAGSHUB_TOKEN" ]; then
@@ -163,12 +176,11 @@ jobs:
           colab --auth adc exec -s "$COLAB_SESSION_NAME" --timeout 0 \
             --env COLAB_SESSION_NAME="$COLAB_SESSION_NAME" \
             --env COLAB_GPU_TYPE="$COLAB_GPU_TYPE" \
+            --env COLAB_RUNTIME_ID="$COLAB_RUNTIME_ID" \
             --env TARGET_MODEL="$TARGET_MODEL" \
             --env NUM_BOOST_ROUND="$NUM_BOOST_ROUND" \
             --env MLFLOW_ENVIRONMENT="$MLFLOW_ENVIRONMENT" \
             --env MLFLOW_TRACKING_URI="$TRACKING_URI" \
-            --env MLFLOW_TRACKING_USERNAME="$DAGSHUB_USER" \
-            --env MLFLOW_TRACKING_PASSWORD="$DAGSHUB_TOKEN" \
             --env TRIGGER_EVENT="$TRIGGER_EVENT" \
             --env GITHUB_RUN_ID="$GITHUB_RUN_ID" \
             -f .github/scripts/colab_train.py
@@ -206,6 +218,7 @@ jobs:
           fi
           CLOUD_META=$(python3 -c 'import json, os; print(json.dumps({"cloud_provider": "github_actions", "trigger_event": os.environ["TRIGGER_EVENT"], "workflow_run_id": os.environ["GITHUB_RUN_ID"]}))')
 
+          set +e
           uv run python -m banking_fti.training.pipeline \
             --repo-path feature_repo \
             --data-dir feature_repo/data \
@@ -218,8 +231,16 @@ jobs:
             --mlflow-tracking-uri "$TRACKING_URI" \
             --mlflow-experiment banking_fti \
             --mlflow-environment "$MLFLOW_ENVIRONMENT" \
-            --require-promotion > train_result.json
+            --require-promotion > train_output.log
+          TRAIN_EXIT=$?
+          set -e
+          uv run python -m banking_fti.training.train_result \
+            --log train_output.log \
+            --out train_result.json \
+            --strict
           cat train_result.json
+          rm -f train_output.log
+          exit "$TRAIN_EXIT"
 
       - name: Upload CT training result and model artifacts
         uses: actions/upload-artifact@v4
@@ -232,8 +253,10 @@ jobs:
 
       - name: Dispatch cd-model.yml upon @champion promotion
         uses: actions/github-script@v7
+        env:
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
         with:
-          github-token: ${{ secrets.GH_DISPATCH_TOKEN || github.token }}
+          github-token: ${{ secrets.GH_DISPATCH_TOKEN }}
           script: |
             const fs = require("node:fs");
             const { owner, repo } = context.repo;
@@ -241,6 +264,10 @@ jobs:
 
             if (!result.promoted) {
               core.info("Model was not promoted to @champion; skipping cd-model.yml dispatch.");
+              return;
+            }
+            if (!process.env.GH_DISPATCH_TOKEN) {
+              core.setFailed("GH_DISPATCH_TOKEN secret is required to dispatch cd-model.yml.");
               return;
             }
 

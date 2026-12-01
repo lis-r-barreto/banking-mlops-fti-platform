@@ -78,37 +78,67 @@ jobs:
           echo "drift_detected=$DRIFT_DETECTED" >> "$GITHUB_OUTPUT"
 
       - name: Push DVC-versioned Offline Parquet to DagsHub
+        id: dvc_push
         env:
           DAGSHUB_USER: ${{ secrets.DAGSHUB_USER }}
           DAGSHUB_TOKEN: ${{ secrets.DAGSHUB_TOKEN }}
         run: |
           if [ -z "$DAGSHUB_USER" ] || [ -z "$DAGSHUB_TOKEN" ]; then
             echo "DAGSHUB_USER / DAGSHUB_TOKEN not configured; skipping DVC push to DagsHub."
+            echo "pushed=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           uv run --with dvc dvc remote add -f origin "https://dagshub.com/${GITHUB_REPOSITORY}.dvc"
-          uv run --with dvc dvc remote modify origin --local auth basic
-          uv run --with dvc dvc remote modify origin --local user "$DAGSHUB_USER"
-          uv run --with dvc dvc remote modify origin --local password "$DAGSHUB_TOKEN"
+          python .github/scripts/write_dvc_credentials.py
           uv run --with dvc dvc commit -f feast_apply feature_ingest
           uv run --with dvc dvc push -r origin
+          echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       - name: Upload ingestion summary artifact
         uses: actions/upload-artifact@v4
         with:
           name: fp-ingest-summary-${{ github.run_number }}
-          path: ingest_summary.json
+          path: |
+            ingest_summary.json
+            dvc.lock
+          if-no-files-found: warn
           retention-days: 14
+
+      - name: Require GH_DISPATCH_TOKEN
+        env:
+          GH_DISPATCH_TOKEN: ${{ secrets.GH_DISPATCH_TOKEN }}
+        run: |
+          if [ -z "$GH_DISPATCH_TOKEN" ]; then
+            echo "GH_DISPATCH_TOKEN secret is required to dispatch repository events." >&2
+            exit 1
+          fi
 
       - name: Dispatch new_features_ready or drift_detected
         uses: actions/github-script@v7
+        env:
+          DVC_PUSHED: ${{ steps.dvc_push.outputs.pushed }}
         with:
-          github-token: ${{ secrets.GH_DISPATCH_TOKEN || github.token }}
+          github-token: ${{ secrets.GH_DISPATCH_TOKEN }}
           script: |
             const fs = require("node:fs");
             const { owner, repo } = context.repo;
             const summary = JSON.parse(fs.readFileSync("ingest_summary.json", "utf8"));
             const eventType = summary.drift_detected ? "drift_detected" : "new_features_ready";
+            let dvcLock = "";
+            try {
+              dvcLock = fs.readFileSync("dvc.lock", "utf8");
+            } catch (error) {
+              core.info("No dvc.lock present; downstream CT will bootstrap features.");
+            }
+            const dvcPushed = process.env.DVC_PUSHED === "true";
+            if (!dvcPushed) {
+              core.warning(
+                "DVC push was skipped (missing DAGSHUB_USER/DAGSHUB_TOKEN or push failure); not dispatching " +
+                  eventType +
+                  " because downstream CT would train on bootstrapped data."
+              );
+              return;
+            }
 
             await github.rest.repos.createDispatchEvent({
               owner,
@@ -124,6 +154,7 @@ jobs:
                 total_rows: summary.total_rows,
                 schema_hashes: summary.schema_hashes,
                 git_sha: context.sha,
+                dvc: { pushed: dvcPushed, lock: dvcLock },
               },
             });
             core.info(`Dispatched repository_dispatch event: ${eventType}`);
