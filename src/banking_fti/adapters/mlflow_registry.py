@@ -379,6 +379,12 @@ class MlflowModelRegistry:
             "executor": model.executor,
             "start_time": model.timestamp_start,
             "end_time": model.timestamp_end,
+            "colab_gpu_type": model.colab_gpu_type,
+            "colab_session_name": model.colab_session_name,
+            "colab_runtime_id": model.colab_runtime_id,
+            "cloud_provider": model.cloud_provider,
+            "cloud_trigger_event": model.cloud_trigger_event,
+            "cloud_workflow_run_id": model.cloud_workflow_run_id,
         }
         for key, value in optional_tags.items():
             if value is not None:
@@ -421,6 +427,12 @@ class MlflowModelRegistry:
             executor=tags.get("executor"),
             timestamp_start=tags.get("start_time"),
             timestamp_end=tags.get("end_time"),
+            colab_gpu_type=tags.get("colab_gpu_type"),
+            colab_session_name=tags.get("colab_session_name"),
+            colab_runtime_id=tags.get("colab_runtime_id"),
+            cloud_provider=tags.get("cloud_provider"),
+            cloud_trigger_event=tags.get("cloud_trigger_event"),
+            cloud_workflow_run_id=tags.get("cloud_workflow_run_id"),
             metrics=MappingProxyType(metrics),
         )
 
