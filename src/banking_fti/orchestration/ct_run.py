@@ -1,17 +1,24 @@
-"""Pure Continuous Training orchestration use case (F -> T -> promote/hold)."""
+"""Pure Continuous Training orchestration use case (F -> T -> promote/hold -> I-Batch)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
+import shutil
+import tempfile
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Literal, Protocol
 
 from banking_fti.core.contracts import RawBankingBatch
 from banking_fti.features.pipeline import FeaturePipeline
+from banking_fti.inference.batch import BatchInferenceResult, CreditRiskBatchScorer
+from banking_fti.inference.batch.credit_risk_scorer import BatchCreditRiskConfig
+from banking_fti.ports.feature_store import FeatureStore
 from banking_fti.ports.model_registry import ModelRegistry, RegisteredModel
 from banking_fti.training.pipeline import TrainingPipeline, TrainingResult
 
@@ -20,6 +27,7 @@ CTRunStatus = Literal["promoted", "held", "features_only", "failed"]
 StageStatus = Literal["succeeded", "failed", "skipped", "held"]
 
 BatchSource = Callable[["CTRunRequest"], RawBankingBatch]
+_DEFAULT_PUBLISHED_DIR = Path("artifacts/predictions/credit_risk_batch")
 
 
 @dataclass(frozen=True)
@@ -104,6 +112,7 @@ class CTRunSummary:
     feature_schema_hash: str | None = None
     feature_batch_id: str | None = None
     artifact_dir: str | None = None
+    bundle_path: str | None = None
     error: str | None = None
     reused_existing: bool = False
 
@@ -132,6 +141,7 @@ class CTRunSummary:
             "feature_schema_hash": self.feature_schema_hash,
             "feature_batch_id": self.feature_batch_id,
             "artifact_dir": self.artifact_dir,
+            "bundle_path": self.bundle_path,
             "error": self.error,
             "reused_existing": self.reused_existing,
         }
@@ -216,6 +226,10 @@ class CTRun:
         training_pipeline: TrainingPipeline,
         batch_source: BatchSource,
         model_registry: ModelRegistry | None = None,
+        feature_store: FeatureStore | None = None,
+        inference_scorer: CreditRiskBatchScorer | None = None,
+        batch_config: BatchCreditRiskConfig | None = None,
+        published_dir: str | Path | None = None,
         clock: Callable[[], datetime] | None = None,
         summary_store: RunSummaryStore | None = None,
     ) -> None:
@@ -227,6 +241,20 @@ class CTRun:
         self._summary_store = summary_store or InMemoryRunSummaryStore()
         self._locks: dict[str, threading.Lock] = {}
         self._locks_guard = threading.Lock()
+        self._published_dir = (
+            Path(published_dir) if published_dir is not None else _DEFAULT_PUBLISHED_DIR
+        )
+        scorer = inference_scorer
+        if scorer is None:
+            if feature_store is None:
+                raise ValueError("feature_store is required when inference_scorer is not provided")
+            scorer = CreditRiskBatchScorer(
+                feature_store=feature_store,
+                model_registry=self._model_registry,
+                config=batch_config,
+                clock=self._clock,
+            )
+        self._scorer = scorer
 
     def run(self, request: CTRunRequest) -> CTRunSummary:
         """Execute one CT run, honoring per-model serialization and idempotency."""
@@ -295,6 +323,12 @@ class CTRun:
             stages.append(
                 _stage("promotion", "skipped", skipped_at, skipped_at, detail="features_only")
             )
+            stages.append(
+                _stage("inference", "skipped", skipped_at, skipped_at, detail="features_only")
+            )
+            stages.append(
+                _stage("publish", "skipped", skipped_at, skipped_at, detail="features_only")
+            )
             return self._summary(
                 request,
                 key,
@@ -339,7 +373,7 @@ class CTRun:
             stages.append(
                 _stage("promotion", "skipped", skipped_at, skipped_at, detail="gate held")
             )
-            return self._summary(
+            final_summary = self._summary(
                 request,
                 key,
                 "held",
@@ -353,6 +387,11 @@ class CTRun:
                 previous_version=training_result.previous_version,
                 feature_batch_id=feature_result.batch_id,
                 artifact_dir=training_result.artifact_dir,
+            )
+            return self._run_inference_and_publish(
+                request=request,
+                summary=final_summary,
+                stages=stages,
             )
 
         stages.append(
@@ -445,7 +484,7 @@ class CTRun:
         stages.append(
             _stage("promotion", "succeeded", promotion_start, promotion_end, detail="promoted")
         )
-        return self._summary(
+        final_summary = self._summary(
             request,
             key,
             "promoted",
@@ -460,6 +499,90 @@ class CTRun:
             feature_batch_id=feature_result.batch_id,
             artifact_dir=training_result.artifact_dir,
         )
+        return self._run_inference_and_publish(
+            request=request,
+            summary=final_summary,
+            stages=stages,
+        )
+
+    def _run_inference_and_publish(
+        self,
+        *,
+        request: CTRunRequest,
+        summary: CTRunSummary,
+        stages: list[StageRecord],
+    ) -> CTRunSummary:
+        """Score the promoted champion and atomically publish the portfolio bundle."""
+        champion = self._model_registry.get_champion(request.model_name)
+        if champion is None:
+            skip_at = self._clock()
+            stages.append(_stage("inference", "skipped", skip_at, skip_at, detail="no @champion"))
+            stages.append(_stage("publish", "skipped", skip_at, skip_at, detail="no @champion"))
+            return replace(summary, stages=tuple(stages), error=None, bundle_path=None)
+
+        inference_start = self._clock()
+        inference_result: BatchInferenceResult | None = None
+        try:
+            self._published_dir.parent.mkdir(parents=True, exist_ok=True)
+            staging_dir = Path(
+                tempfile.mkdtemp(prefix="ct_publish_", dir=str(self._published_dir.parent))
+            )
+            try:
+                inference_result = self._scorer.score(output_dir=staging_dir)
+                self._swap_bundle(staging_dir, self._published_dir)
+            finally:
+                shutil.rmtree(staging_dir, ignore_errors=True)
+        except Exception as exc:
+            inference_end = self._clock()
+            stages.append(
+                _stage("inference", "failed", inference_start, inference_end, detail=str(exc))
+            )
+            stages.append(
+                _stage(
+                    "publish",
+                    "skipped",
+                    inference_end,
+                    inference_end,
+                    detail="bundle not published",
+                )
+            )
+            return replace(
+                summary,
+                stages=tuple(stages),
+                error=f"inference failed: {exc}",
+                bundle_path=None,
+            )
+        inference_end = self._clock()
+        stages.append(
+            _stage(
+                "inference",
+                "succeeded",
+                inference_start,
+                inference_end,
+                detail=f"rows_scored={inference_result.rows_scored}",
+            )
+        )
+
+        stages.append(
+            _stage(
+                "publish",
+                "succeeded",
+                inference_end,
+                inference_end,
+                detail=f"bundle={self._published_dir}",
+            )
+        )
+        final_summary = replace(
+            summary, stages=tuple(stages), error=None, bundle_path=str(self._published_dir)
+        )
+        return final_summary
+
+    @staticmethod
+    def _swap_bundle(staging_dir: Path, published_dir: Path) -> None:
+        published_dir.mkdir(parents=True, exist_ok=True)
+        for artifact in sorted(staging_dir.iterdir()):
+            if artifact.is_file():
+                os.replace(artifact, published_dir / artifact.name)
 
     def _summary(
         self,

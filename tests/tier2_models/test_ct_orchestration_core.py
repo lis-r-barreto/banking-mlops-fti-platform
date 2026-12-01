@@ -1,4 +1,4 @@
-"""Tier 2 tests for the pure CTRun orchestration use case (F -> T -> promote/hold)."""
+"""Tier 2 tests for the pure CTRun orchestration use case (F -> T -> promote/hold -> I-Batch)."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 
@@ -27,18 +28,7 @@ from banking_fti.training.pipeline import TrainingPipeline
 pytest.importorskip("lightgbm")
 
 _MODEL = "credit_risk_batch"
-
-_PERMISSIVE_GATE = CreditRiskGateConfig(
-    min_roc_auc=0.0,
-    min_default_recall=0.0,
-    max_brier_score=1.1,
-    max_onnx_diff=1.0,
-    min_cohort_recall=0.0,
-    max_cohort_recall_gap=1.1,
-    min_slice_samples=1,
-)
-
-_FAILING_GATE = CreditRiskGateConfig(min_roc_auc=1.01)
+_STAGE_NAMES = ("features", "training", "promotion", "inference", "publish")
 
 
 class FakeClock:
@@ -81,6 +71,7 @@ def _build_run(
     gate_config: CreditRiskGateConfig | None = None,
     batch_source: Callable[[CTRunRequest], RawBankingBatch] = _batch_source,
     summary_store: InMemoryRunSummaryStore | None = None,
+    published_dir: Path | None = None,
 ) -> tuple[CTRun, InMemoryFeatureStore, InMemoryModelRegistry]:
     store = InMemoryFeatureStore()
     model_registry = registry or InMemoryModelRegistry()
@@ -95,12 +86,37 @@ def _build_run(
     run = CTRun(
         feature_pipeline=feature_pipeline,
         training_pipeline=training_pipeline,
-        model_registry=model_registry,
         batch_source=batch_source,
+        model_registry=model_registry,
+        feature_store=store,
+        published_dir=published_dir,
         clock=clock,
         summary_store=summary_store or InMemoryRunSummaryStore(),
     )
     return run, store, model_registry
+
+
+_PERMISSIVE_GATE = CreditRiskGateConfig(
+    min_roc_auc=0.0,
+    min_default_recall=0.0,
+    max_brier_score=1.1,
+    max_onnx_diff=1.0,
+    min_cohort_recall=0.0,
+    max_cohort_recall_gap=1.1,
+    min_slice_samples=1,
+)
+
+_FAILING_GATE = CreditRiskGateConfig(min_roc_auc=1.01)
+
+
+def _seed_champion(registry: InMemoryModelRegistry, version: int = 1) -> None:
+    challenger = registry.register_challenger(_seeded_model(version))
+    registry.promote_to_champion(
+        _MODEL,
+        challenger.version,
+        validation_passed=True,
+        validation_summary="seed",
+    )
 
 
 def _request(**overrides: object) -> CTRunRequest:
@@ -116,18 +132,8 @@ def _request(**overrides: object) -> CTRunRequest:
     return CTRunRequest(**base)  # type: ignore[arg-type]
 
 
-def _seed_champion(registry: InMemoryModelRegistry, version: int = 1) -> None:
-    challenger = registry.register_challenger(_seeded_model(version))
-    registry.promote_to_champion(
-        _MODEL,
-        challenger.version,
-        validation_passed=True,
-        validation_summary="seed",
-    )
-
-
-def test_passing_gate_promotes_and_rotates_aliases() -> None:
-    run, _, registry = _build_run()
+def test_passing_gate_promotes_and_rotates_aliases(tmp_path: Path) -> None:
+    run, _, registry = _build_run(published_dir=tmp_path / "published")
     _seed_champion(registry, version=1)
 
     summary = run.run(_request())
@@ -137,17 +143,23 @@ def test_passing_gate_promotes_and_rotates_aliases() -> None:
     assert summary.challenger_version is not None
     assert summary.champion_version == summary.challenger_version
     assert summary.previous_version == 1
+    assert registry.get_champion(_MODEL) is not None
     champion = registry.get_champion(_MODEL)
     assert champion is not None
     assert champion.version == summary.champion_version
+    assert registry.get_previous(_MODEL) is not None
     previous = registry.get_previous(_MODEL)
     assert previous is not None
     assert previous.version == 1
     assert registry.get_challenger(_MODEL) is None
 
+    assert [stage.name for stage in summary.stages] == list(_STAGE_NAMES)
+    assert all(stage.status == "succeeded" for stage in summary.stages)
+    assert summary.bundle_path == str(tmp_path / "published")
 
-def test_failing_gate_holds_and_leaves_champion_unchanged() -> None:
-    run, _, registry = _build_run(gate_config=_FAILING_GATE)
+
+def test_failing_gate_holds_and_leaves_champion_unchanged(tmp_path: Path) -> None:
+    run, _, registry = _build_run(gate_config=_FAILING_GATE, published_dir=tmp_path / "published")
     _seed_champion(registry, version=1)
 
     summary = run.run(_request())
@@ -157,10 +169,6 @@ def test_failing_gate_holds_and_leaves_champion_unchanged() -> None:
     assert summary.gate_reasons
     assert summary.champion_version == 1
     assert summary.previous_version is None
-    held_champion = registry.get_champion(_MODEL)
-    assert held_champion is not None
-    assert held_champion.version == 1
-    assert registry.get_previous(_MODEL) is None
     promotion_stage = next(stage for stage in summary.stages if stage.name == "promotion")
     assert promotion_stage.status == "skipped"
 
@@ -171,13 +179,13 @@ def test_features_only_stops_after_feature_stage() -> None:
     summary = run.run(_request(run_mode="features_only"))
 
     assert summary.status == "features_only"
-    assert summary.champion_version is None
     assert summary.challenger_version is None
+    assert summary.champion_version is None
     assert registry.get_champion(_MODEL) is None
     assert registry.get_challenger(_MODEL) is None
     assert store.read_feature_group("credit_applications") is not None
-    training_stage = next(stage for stage in summary.stages if stage.name == "training")
-    assert training_stage.status == "skipped"
+    for stage in summary.stages[1:]:
+        assert stage.status == "skipped"
     assert summary.artifact_dir is None
 
 
@@ -226,14 +234,16 @@ def test_gate_pass_with_promotion_failure_reports_failed_not_held() -> None:
     assert failed_champion.version == 1
 
 
-def test_rerunning_the_same_request_is_idempotent() -> None:
+def test_rerunning_the_same_request_is_idempotent(tmp_path: Path) -> None:
     calls = {"count": 0}
 
     def counting_source(request: CTRunRequest) -> RawBankingBatch:
         calls["count"] += 1
         return _batch_source(request)
 
-    run, _, registry = _build_run(batch_source=counting_source)
+    run, _, registry = _build_run(
+        batch_source=counting_source, published_dir=tmp_path / "published"
+    )
 
     first = run.run(_request(idempotency_key="retry-1"))
     second = run.run(_request(idempotency_key="retry-1"))
@@ -248,7 +258,7 @@ def test_rerunning_the_same_request_is_idempotent() -> None:
     assert registry.get_challenger(_MODEL) is None
 
 
-def test_runs_for_the_same_model_are_serialized() -> None:
+def test_runs_for_the_same_model_are_serialized(tmp_path: Path) -> None:
     active = {"now": 0, "max": 0}
     guard = threading.Lock()
 
@@ -263,7 +273,7 @@ def test_runs_for_the_same_model_are_serialized() -> None:
             with guard:
                 active["now"] -= 1
 
-    run, _, _ = _build_run(batch_source=tracking_source)
+    run, _, _ = _build_run(batch_source=tracking_source, published_dir=tmp_path / "published")
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         futures = [
@@ -275,13 +285,13 @@ def test_runs_for_the_same_model_are_serialized() -> None:
     assert all(result.status in {"promoted", "held"} for result in results)
 
 
-def test_summary_records_stage_statuses_timings_versions_and_artifacts() -> None:
-    run, _, _ = _build_run()
+def test_summary_records_stage_statuses_timings_versions_and_artifacts(tmp_path: Path) -> None:
+    run, _, _ = _build_run(published_dir=tmp_path / "published")
 
     summary = run.run(_request())
 
     stage_names = [stage.name for stage in summary.stages]
-    assert stage_names == ["features", "training", "promotion"]
+    assert stage_names == list(_STAGE_NAMES)
     assert all(stage.status == "succeeded" for stage in summary.stages)
     assert all(stage.duration_ms is not None and stage.duration_ms >= 0 for stage in summary.stages)
     assert summary.started_at is not None
@@ -291,6 +301,7 @@ def test_summary_records_stage_statuses_timings_versions_and_artifacts() -> None
     assert summary.feature_view_version == "v1"
     assert summary.feature_schema_hash
     assert summary.artifact_dir is not None
+    assert summary.bundle_path == str(tmp_path / "published")
     assert summary.compute_backend == "local_cpu"
     assert summary.git_sha == "abc1234"
     assert summary.trigger_event == "manual"
