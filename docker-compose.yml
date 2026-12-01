@@ -144,7 +144,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 60
+      start_period: "60s"
 
   static-serve:
     image: nginx:1.27-alpine
@@ -157,7 +157,7 @@ services:
       interval: 10s
       timeout: 5s
       retries: 12
-      start_period: 10
+      start_period: "10s"
 
 volumes:
   feast_data: {}
