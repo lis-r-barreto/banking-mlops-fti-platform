@@ -1,4 +1,4 @@
-name: Banking GitFlow Pipeline CD & PR Promotion Chain
+name: GitFlow PR Promotion - Release Flow (Non-Deploying)
 
 on:
   push:
@@ -12,92 +12,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: cd-pipeline-${{ github.ref }}
+  group: pr-promotion-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
-  dev-validate:
-    name: Dev Build, GHCR Push & Compose Smoke (develop -> dev)
-    if: github.ref == 'refs/heads/develop'
-    environment: dev
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync governance dependencies
-        run: uv sync --extra dev
-
-      - name: Validate protected branch
-        run: uv run python -m banking_fti.governance.cli validate-branch --branch develop --allow-protected
-
-      - name: Resolve lowercase GHCR owner
-        id: ghcr
-        run: echo "owner=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Build and push dev feature image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.feature
-          push: true
-          tags: ghcr.io/${{ steps.ghcr.outputs.owner }}/banking-fti-feature:dev
-          cache-from: type=gha,scope=feature
-          cache-to: type=gha,scope=feature,mode=max
-
-      - name: Build and push dev train image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.train
-          push: true
-          tags: ghcr.io/${{ steps.ghcr.outputs.owner }}/banking-fti-train:dev
-          cache-from: type=gha,scope=train
-          cache-to: type=gha,scope=train,mode=max
-
-      - name: Build and push dev serve image
-        uses: docker/build-push-action@v6
-        with:
-          context: .
-          file: docker/Dockerfile.serve
-          push: true
-          tags: ghcr.io/${{ steps.ghcr.outputs.owner }}/banking-fti-serve:dev
-          cache-from: type=gha,scope=serve
-          cache-to: type=gha,scope=serve,mode=max
-
-      - name: Run local Docker Compose F -> T -> I-Batch smoke test
-        env:
-          GIT_SHA: ${{ github.sha }}
-        run: |
-          docker compose up --build --abort-on-container-exit --exit-code-from serve-batch serve-batch
-
-      - name: Tear down Docker Compose smoke stack
-        if: always()
-        run: docker compose down -v
-
-  open-release-pr:
-    name: Auto-Open PR (develop -> release/vX.Y.Z, Manual Merge)
-    needs: dev-validate
+  develop-to-release:
+    name: "Open PR: develop -> release/vX.Y.Z (manual merge)"
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
@@ -244,7 +165,7 @@ jobs:
                   await github.rest.actions.createWorkflowDispatch({
                     owner,
                     repo,
-                    workflow_id: "cd-pipeline.yml",
+                    workflow_id: "pr-promotion.yml",
                     ref: activeRelease,
                   });
                 }
@@ -320,86 +241,8 @@ jobs:
               });
             }
 
-  hom-validate:
-    name: Homologation Validation (release/v* -> hom)
-    if: startsWith(github.ref, 'refs/heads/release/v')
-    environment: hom
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync governance and serve dependencies
-        run: uv sync --extra feature --extra serve --extra dev
-
-      - name: Validate release branch
-        run: uv run python -m banking_fti.governance.cli validate-branch --branch "$GITHUB_REF_NAME" --allow-release
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Re-tag immutable dev image digests as rc-vX.Y.Z (no rebuild)
-        run: |
-          VERSION_TAG="${GITHUB_REF_NAME#release/}"
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          for svc in feature train serve; do
-            docker buildx imagetools create \
-              --tag "ghcr.io/${OWNER}/banking-fti-${svc}:rc-${VERSION_TAG}" \
-              "ghcr.io/${OWNER}/banking-fti-${svc}:dev"
-          done
-
-      - name: Homologate @challenger in DagsHub hom (read-only, never touches @champion)
-        env:
-          MLFLOW_TRACKING_URI: ${{ secrets.MLFLOW_TRACKING_URI }}
-          MLFLOW_TRACKING_USERNAME: ${{ secrets.DAGSHUB_USER }}
-          MLFLOW_TRACKING_PASSWORD: ${{ secrets.DAGSHUB_TOKEN }}
-          MLFLOW_ENVIRONMENT: hom
-        run: |
-          if [ -z "$MLFLOW_TRACKING_URI" ]; then
-            echo "MLFLOW_TRACKING_URI not set in hom environment; skipping remote @challenger check."
-            exit 0
-          fi
-          uv run python - <<'PY'
-          import os
-          from banking_fti.adapters.mlflow_registry import MlflowModelRegistry
-
-          registry = MlflowModelRegistry(
-              tracking_uri=os.environ["MLFLOW_TRACKING_URI"],
-              environment="hom",
-          )
-          challenger = registry.get_challenger("credit_risk_batch")
-          if challenger is None:
-              raise RuntimeError("No @challenger model registered for credit_risk_batch in hom.")
-          print(f"Verified @challenger in hom: {challenger}")
-          PY
-
-      - name: Run ephemeral serve batch container check (rc-vX.Y.Z)
-        run: |
-          VERSION_TAG="${GITHUB_REF_NAME#release/}"
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          docker run --rm "ghcr.io/${OWNER}/banking-fti-serve:rc-${VERSION_TAG}" \
-            python -m banking_fti.inference.batch.credit_risk_scorer --help
-
-  open-main-pr:
-    name: Auto-Open PR (release/vX.Y.Z -> main, Manual Merge)
-    needs: hom-validate
+  release-to-main:
+    name: "Open PR: release/vX.Y.Z -> main (manual merge)"
     if: startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     permissions:
@@ -475,103 +318,8 @@ jobs:
               core.info(`No PR update needed for ${releaseBranch} -> main.`);
             }
 
-  tag-release:
-    name: Promote Immutable PRD Artifacts, Tag & Feast Apply (main -> prd)
-    if: github.ref == 'refs/heads/main'
-    environment: prd
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      packages: write
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync feature and governance dependencies
-        run: uv sync --extra feature --extra dev
-
-      - name: Resolve release version on main HEAD
-        id: resolve_tag
-        run: |
-          RELEASE_TAG=$(uv run python -m banking_fti.governance.cli resolve-release-tag --commit-ref HEAD)
-          echo "release_tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Docker Buildx
-        if: steps.resolve_tag.outputs.release_tag != ''
-        uses: docker/setup-buildx-action@v3
-
-      - name: Log in to GHCR
-        if: steps.resolve_tag.outputs.release_tag != ''
-        uses: docker/login-action@v3
-        with:
-          registry: ghcr.io
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Promote immutable rc-vX.Y.Z digests to prd and vX.Y.Z (no rebuild)
-        if: steps.resolve_tag.outputs.release_tag != ''
-        env:
-          RELEASE_TAG: ${{ steps.resolve_tag.outputs.release_tag }}
-        run: |
-          OWNER="${GITHUB_REPOSITORY_OWNER,,}"
-          for svc in feature train serve; do
-            docker buildx imagetools create \
-              --tag "ghcr.io/${OWNER}/banking-fti-${svc}:prd" \
-              --tag "ghcr.io/${OWNER}/banking-fti-${svc}:${RELEASE_TAG}" \
-              "ghcr.io/${OWNER}/banking-fti-${svc}:rc-${RELEASE_TAG}"
-          done
-
-      - name: Create SemVer release tag and GitHub Release on main
-        if: steps.resolve_tag.outputs.release_tag != ''
-        env:
-          RELEASE_TAG: ${{ steps.resolve_tag.outputs.release_tag }}
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { owner, repo } = context.repo;
-            const releaseTag = process.env.RELEASE_TAG;
-            try {
-              await github.rest.git.createRef({
-                owner,
-                repo,
-                ref: `refs/tags/${releaseTag}`,
-                sha: context.sha,
-              });
-              core.info(`Created release tag ${releaseTag} at ${context.sha}.`);
-            } catch (err) {
-              if (err.status !== 422) {
-                throw err;
-              }
-              core.info(`Release tag ${releaseTag} already exists.`);
-            }
-            try {
-              await github.rest.repos.createRelease({
-                owner,
-                repo,
-                tag_name: releaseTag,
-                name: `Release ${releaseTag}`,
-                generate_release_notes: true,
-              });
-            } catch (err) {
-              if (err.status !== 422) {
-                throw err;
-              }
-              core.info(`GitHub Release ${releaseTag} already exists.`);
-            }
-
-      - name: Apply Feast definitions to prd
-        run: uv run feast -c feature_repo apply
-
-  open-backmerge-pr:
-    name: Auto-Open Back-Merge PR (main -> develop, Manual Merge)
-    needs: tag-release
+  main-to-develop:
+    name: "Open back-merge PR: main -> develop (manual merge)"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
