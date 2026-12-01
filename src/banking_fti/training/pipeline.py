@@ -163,8 +163,13 @@ class TrainingPipeline:
         test_size: float = 0.25,
         random_state: int = 42,
         num_boost_round: int = 100,
+        auto_promote: bool = True,
     ) -> TrainingResult:
-        """Execute point-in-time join, preprocessing, LightGBM training, ONNX export, and gating."""
+        """Execute point-in-time join, preprocessing, LightGBM training, ONNX export, and gating.
+
+        When ``auto_promote`` is False the challenger is still registered and gated but
+        promotion is left to the caller, so orchestration can own the alias transition.
+        """
         started_at = datetime.now(UTC).isoformat()
 
         # 1. Read entity spine and fetch leak-free point-in-time joined snapshot from FeatureStore
@@ -300,7 +305,7 @@ class TrainingPipeline:
         promoted = False
         champion_version = self._version_of(self.model_registry.get_champion(self.model_name))
         previous_version = self._version_of(self.model_registry.get_previous(self.model_name))
-        if gate_result.passed:
+        if gate_result.passed and auto_promote:
             promote_result = self.model_registry.promote_to_champion(
                 model_name=self.model_name,
                 challenger_version=registered_challenger.version,
