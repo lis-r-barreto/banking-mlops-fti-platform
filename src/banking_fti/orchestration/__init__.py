@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from banking_fti.orchestration.cli import main
 from banking_fti.orchestration.ct_run import (
     CTRun,
     CTRunRequest,
@@ -24,4 +25,5 @@ __all__ = [
     "RunSummaryStore",
     "StageRecord",
     "StageStatus",
+    "main",
 ]
