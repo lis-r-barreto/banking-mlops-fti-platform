@@ -17,6 +17,8 @@ from banking_fti.core.contracts import RawBankingBatch
 from banking_fti.features.pipeline import FeaturePipeline
 from banking_fti.features.simulator import BankingEventSimulator, SimulatorConfig
 from banking_fti.orchestration.ct_run import (
+    CTRollbackRequest,
+    CTRollbackResult,
     CTRun,
     CTRunRequest,
     CTRunStatus,
@@ -225,5 +227,63 @@ def test_ct_run_cli_main_failed_status_returns_exit_code_one(
         lambda **kwargs: _fake_ct_run(_summary("failed")),
     )
     assert cli_module.main([]) == 1
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["status"] == "failed"
+
+
+def test_ct_run_cli_main_rollback_prints_result_and_maps_status_to_exit_code(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    captured_requests: list[CTRollbackRequest] = []
+
+    class _FakeRollback:
+        def __init__(
+            self,
+            *,
+            model_registry: object,
+            inference_scorer: object,
+            published_dir: object,
+        ) -> None:
+            pass
+
+        def rollback(self, request: CTRollbackRequest) -> CTRollbackResult:
+            captured_requests.append(request)
+            return CTRollbackResult(status="rolled_back", model_name=request.model_name)
+
+    monkeypatch.setattr(
+        cli_module, "compose_ct_run", lambda **kwargs: _fake_ct_run(_summary("promoted"))
+    )
+    monkeypatch.setattr(cli_module, "CTRollback", _FakeRollback)
+    assert cli_module.main(["rollback", "--model", "credit_risk_batch"]) == 0
+    printed = json.loads(capsys.readouterr().out)
+    assert printed["status"] == "rolled_back"
+    assert captured_requests[0].model_name == "credit_risk_batch"
+
+
+def test_ct_run_cli_main_rollback_failed_status_returns_exit_code_one(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    class _FakeFailedRollback:
+        def __init__(
+            self,
+            *,
+            model_registry: object,
+            inference_scorer: object,
+            published_dir: object,
+        ) -> None:
+            pass
+
+        def rollback(self, request: CTRollbackRequest) -> CTRollbackResult:
+            return CTRollbackResult(
+                status="failed", model_name=request.model_name, error="incompatible"
+            )
+
+    monkeypatch.setattr(
+        cli_module, "compose_ct_run", lambda **kwargs: _fake_ct_run(_summary("promoted"))
+    )
+    monkeypatch.setattr(cli_module, "CTRollback", _FakeFailedRollback)
+    assert cli_module.main(["rollback"]) == 1
     printed = json.loads(capsys.readouterr().out)
     assert printed["status"] == "failed"

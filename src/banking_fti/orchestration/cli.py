@@ -18,6 +18,8 @@ from banking_fti.features.simulator import BankingEventSimulator, SimulatorConfi
 from banking_fti.inference.batch import BatchCreditRiskConfig, CreditRiskBatchScorer
 from banking_fti.orchestration.ct_run import (
     BatchSource,
+    CTRollback,
+    CTRollbackRequest,
     CTRun,
     CTRunRequest,
     InMemoryRunSummaryStore,
@@ -147,7 +149,7 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--model", default="credit_risk_batch")
     parser.add_argument("--mode", choices=("full", "features_only"), default="full")
     parser.add_argument("--trigger-event", default="manual")
-    parser.add_argument("--simulate-drift", action="store_true")
+    parser.add_argument("--simulate-drift", action="store_true", default=False)
     parser.add_argument("--compute-backend", default="local_cpu")
     parser.add_argument("--executor", default="local_ct_runner")
     parser.add_argument("--git-sha", default=None)
@@ -159,12 +161,68 @@ def _build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--num-customers", type=int, default=120)
     parser.add_argument("--backfill-days", type=int, default=90)
     parser.add_argument("--seed", type=int, default=42)
+
+    subparsers = parser.add_subparsers(dest="command")
+
+    run_parser = subparsers.add_parser(
+        "run", help="Run the local CT loop (F -> T -> I-Batch -> publish)."
+    )
+    run_parser.add_argument("--model", default="credit_risk_batch")
+    run_parser.add_argument("--mode", choices=("full", "features_only"), default="full")
+    run_parser.add_argument("--trigger-event", default="manual")
+    run_parser.add_argument("--simulate-drift", action="store_true", default=False)
+    run_parser.add_argument("--compute-backend", default="local_cpu")
+    run_parser.add_argument("--executor", default="local_ct_runner")
+    run_parser.add_argument("--git-sha", default=None)
+    run_parser.add_argument("--published-dir", default="artifacts/predictions/credit_risk_batch")
+    run_parser.add_argument(
+        "--repo-path", default=os.environ.get("FEAST_REPO_PATH", "feature_repo")
+    )
+    run_parser.add_argument("--data-dir", default=os.environ.get("FEAST_DATA_DIR"))
+    run_parser.add_argument("--data-source", default=os.environ.get("FEATURE_DATA_SOURCE", "auto"))
+    run_parser.add_argument("--raw-dir", default=os.environ.get("RAW_DATA_DIR", "data/raw"))
+    run_parser.add_argument("--num-customers", type=int, default=120)
+    run_parser.add_argument("--backfill-days", type=int, default=90)
+    run_parser.add_argument("--seed", type=int, default=42)
+
+    rollback_parser = subparsers.add_parser(
+        "rollback", help="Run the local synchronized rollback and republish the bundle."
+    )
+    rollback_parser.add_argument("--model", default="credit_risk_batch")
+    rollback_parser.add_argument("--expected-feature-view-version", default=None)
+    rollback_parser.add_argument(
+        "--published-dir", default="artifacts/predictions/credit_risk_batch"
+    )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
-    """Run one local CT loop and print the machine-readable run summary."""
-    args = _build_arg_parser().parse_args(argv)
+    """Run one local CT loop (or a synchronized rollback) and print a machine-readable summary."""
+    parser = _build_arg_parser()
+    args = parser.parse_args(argv)
+    command = getattr(args, "command", None) or "run"
+
+    if command == "rollback":
+        run = compose_ct_run(
+            model_name=args.model,
+            expected_feature_view_version=args.expected_feature_view_version,
+            idempotency_key=f"local-ct-rollback:{args.model}",
+            published_dir=args.published_dir,
+        )
+        rollback = CTRollback(
+            model_registry=run.model_registry,
+            inference_scorer=run.scorer,
+            published_dir=args.published_dir,
+        )
+        result = rollback.rollback(
+            CTRollbackRequest(
+                model_name=args.model,
+                expected_feature_view_version=args.expected_feature_view_version,
+            )
+        )
+        print(json.dumps(result.to_dict(), sort_keys=True))
+        return 0 if result.status == "rolled_back" else 1
+
     run = compose_ct_run(
         model_name=args.model,
         run_mode=args.mode,

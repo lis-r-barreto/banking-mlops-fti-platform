@@ -19,7 +19,11 @@ from banking_fti.features.pipeline import FeaturePipeline
 from banking_fti.inference.batch import BatchInferenceResult, CreditRiskBatchScorer
 from banking_fti.inference.batch.credit_risk_scorer import BatchCreditRiskConfig
 from banking_fti.ports.feature_store import FeatureStore
-from banking_fti.ports.model_registry import ModelRegistry, RegisteredModel
+from banking_fti.ports.model_registry import (
+    ModelRegistry,
+    RegisteredModel,
+    validate_rollback_compatibility,
+)
 from banking_fti.training.pipeline import TrainingPipeline, TrainingResult
 
 RunMode = Literal["full", "features_only"]
@@ -212,6 +216,39 @@ def _gate_summary(result: TrainingResult) -> str:
     )
 
 
+def _score_and_publish(
+    scorer: CreditRiskBatchScorer,
+    *,
+    published_dir: str | Path,
+    clock: Callable[[], datetime],
+) -> tuple[BatchInferenceResult | None, Path, str | None]:
+    """Score the current champion into a staging bundle and atomically publish it."""
+    clock()
+    published_path = Path(published_dir)
+    error: str | None = None
+    inference_result: BatchInferenceResult | None = None
+    try:
+        published_path.parent.mkdir(parents=True, exist_ok=True)
+        staging_dir = Path(tempfile.mkdtemp(prefix="ct_publish_", dir=str(published_path.parent)))
+        try:
+            inference_result = scorer.score(output_dir=staging_dir)
+            _swap_bundle(staging_dir, published_path)
+        finally:
+            shutil.rmtree(staging_dir, ignore_errors=True)
+    except Exception as exc:
+        error = f"inference failed: {exc}"
+        return (None, published_path, error)
+    assert inference_result is not None
+    return (inference_result, published_path, None)
+
+
+def _swap_bundle(staging_dir: Path, published_dir: Path) -> None:
+    published_dir.mkdir(parents=True, exist_ok=True)
+    for artifact in sorted(staging_dir.iterdir()):
+        if artifact.is_file():
+            os.replace(artifact, published_dir / artifact.name)
+
+
 class CTRun:
     """Compose the real Feature and Training stages into one gated CT run.
 
@@ -267,6 +304,14 @@ class CTRun:
             if summary.status != "failed":
                 self._summary_store.put(key, summary)
             return summary
+
+    @property
+    def scorer(self) -> CreditRiskBatchScorer:
+        return self._scorer
+
+    @property
+    def model_registry(self) -> ModelRegistry:
+        return self._model_registry
 
     # ------------------------------------------------------------------
     # Internal helpers
@@ -521,21 +566,21 @@ class CTRun:
             return replace(summary, stages=tuple(stages), error=None, bundle_path=None)
 
         inference_start = self._clock()
-        inference_result: BatchInferenceResult | None = None
-        try:
-            self._published_dir.parent.mkdir(parents=True, exist_ok=True)
-            staging_dir = Path(
-                tempfile.mkdtemp(prefix="ct_publish_", dir=str(self._published_dir.parent))
-            )
-            try:
-                inference_result = self._scorer.score(output_dir=staging_dir)
-                self._swap_bundle(staging_dir, self._published_dir)
-            finally:
-                shutil.rmtree(staging_dir, ignore_errors=True)
-        except Exception as exc:
-            inference_end = self._clock()
+        inference_result, _bundle_path, inference_error = _score_and_publish(
+            self._scorer,
+            published_dir=self._published_dir,
+            clock=self._clock,
+        )
+        inference_end = self._clock()
+        if inference_error is not None or inference_result is None:
             stages.append(
-                _stage("inference", "failed", inference_start, inference_end, detail=str(exc))
+                _stage(
+                    "inference",
+                    "failed",
+                    inference_start,
+                    inference_end,
+                    detail=inference_error,
+                )
             )
             stages.append(
                 _stage(
@@ -549,10 +594,9 @@ class CTRun:
             return replace(
                 summary,
                 stages=tuple(stages),
-                error=f"inference failed: {exc}",
+                error=f"inference failed: {inference_error}",
                 bundle_path=None,
             )
-        inference_end = self._clock()
         stages.append(
             _stage(
                 "inference",
@@ -576,13 +620,6 @@ class CTRun:
             summary, stages=tuple(stages), error=None, bundle_path=str(self._published_dir)
         )
         return final_summary
-
-    @staticmethod
-    def _swap_bundle(staging_dir: Path, published_dir: Path) -> None:
-        published_dir.mkdir(parents=True, exist_ok=True)
-        for artifact in sorted(staging_dir.iterdir()):
-            if artifact.is_file():
-                os.replace(artifact, published_dir / artifact.name)
 
     def _summary(
         self,
@@ -639,3 +676,151 @@ class CTRun:
             if model is not None:
                 return model.feature_view_version, model.feature_schema_hash
         return None, None
+
+
+@dataclass(frozen=True)
+class CTRollbackRequest:
+    """Typed request for one local synchronized rollback run."""
+
+    model_name: str
+    expected_feature_view_version: str | None = None
+    idempotency_key: str | None = None
+
+
+@dataclass(frozen=True)
+class CTRollbackResult:
+    """Outcome of the local synchronized rollback use case."""
+
+    status: Literal["rolled_back", "failed"]
+    model_name: str
+    champion_version: int | None = None
+    previous_version: int | None = None
+    feature_view_version: str | None = None
+    error: str | None = None
+    elapsed_ms: int = 0
+    bundle_path: str | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the rollback result into a JSON-compatible dictionary."""
+        return {
+            "status": self.status,
+            "model_name": self.model_name,
+            "champion_version": self.champion_version,
+            "previous_version": self.previous_version,
+            "feature_view_version": self.feature_view_version,
+            "error": self.error,
+            "elapsed_ms": self.elapsed_ms,
+            "bundle_path": self.bundle_path,
+        }
+
+
+class CTRollback:
+    """Synchronized local rollback: verify compatibility, swap aliases, republish bundle."""
+
+    def __init__(
+        self,
+        *,
+        model_registry: ModelRegistry,
+        inference_scorer: CreditRiskBatchScorer,
+        published_dir: str | Path,
+        clock: Callable[[], datetime] | None = None,
+    ) -> None:
+        self._model_registry = model_registry
+        self._scorer = inference_scorer
+        self._published_dir = Path(published_dir)
+        self._clock = clock or _utc_now
+
+    def rollback(self, request: CTRollbackRequest) -> CTRollbackResult:
+        """Roll back the champion to the previous version and republish the bundle."""
+        started = self._clock()
+        ended = self._clock()
+
+        champion = self._model_registry.get_champion(request.model_name)
+        previous = self._model_registry.get_previous(request.model_name)
+        failure = validate_rollback_compatibility(
+            model_name=request.model_name,
+            current_champion=champion,
+            previous=previous,
+            expected_feature_view_version=request.expected_feature_view_version,
+        )
+        if failure is not None:
+            return self._finalize(
+                request,
+                status="failed",
+                started=started,
+                ended=ended,
+                error=str(failure.get("error") or "rollback failed"),
+                champion_version=champion.version if champion is not None else None,
+                previous_version=previous.version if previous is not None else None,
+            )
+
+        rollback_outcome = self._model_registry.rollback_to_previous(
+            model_name=request.model_name,
+            expected_feature_view_version=request.expected_feature_view_version,
+        )
+        if not bool(rollback_outcome.get("ok")):
+            return self._finalize(
+                request,
+                status="failed",
+                started=started,
+                ended=ended,
+                error=str(rollback_outcome.get("error") or "rollback failed"),
+                champion_version=champion.version if champion is not None else None,
+                previous_version=previous.version if previous is not None else None,
+            )
+
+        inference_result, bundle_path, inference_error = _score_and_publish(
+            self._scorer,
+            published_dir=self._published_dir,
+            clock=self._clock,
+        )
+        ended = self._clock()
+        if inference_error is not None or inference_result is None:
+            return self._finalize(
+                request,
+                status="failed",
+                started=started,
+                ended=ended,
+                error=f"inference failed: {inference_error}",
+                champion_version=None,
+                previous_version=None,
+            )
+
+        restored_champion = self._model_registry.get_champion(request.model_name)
+        restored_previous = self._model_registry.get_previous(request.model_name)
+        return self._finalize(
+            request,
+            status="rolled_back",
+            started=started,
+            ended=ended,
+            champion_version=restored_champion.version if restored_champion is not None else None,
+            previous_version=restored_previous.version if restored_previous is not None else None,
+            feature_view_version=restored_champion.feature_view_version
+            if restored_champion is not None
+            else None,
+            bundle_path=str(bundle_path),
+        )
+
+    def _finalize(
+        self,
+        request: CTRollbackRequest,
+        *,
+        status: Literal["rolled_back", "failed"],
+        started: datetime,
+        ended: datetime,
+        error: str | None = None,
+        champion_version: int | None = None,
+        previous_version: int | None = None,
+        feature_view_version: str | None = None,
+        bundle_path: str | None = None,
+    ) -> CTRollbackResult:
+        return CTRollbackResult(
+            status=status,
+            model_name=request.model_name,
+            champion_version=champion_version,
+            previous_version=previous_version,
+            feature_view_version=feature_view_version,
+            error=error,
+            elapsed_ms=_duration_ms(started, ended),
+            bundle_path=bundle_path,
+        )
