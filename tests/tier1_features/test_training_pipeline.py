@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -15,7 +16,7 @@ from banking_fti.core.contracts import (
     CREDIT_APPLICATIONS_CONTRACT,
     CUSTOMER_PROFILES_CONTRACT,
 )
-from banking_fti.training.pipeline import TrainingPipeline
+from banking_fti.training.pipeline import TrainingPipeline, run_stage1_training
 
 pytest.importorskip("lightgbm")
 
@@ -105,3 +106,32 @@ def test_training_pipeline_runs_end_to_end_and_registers_challenger() -> None:
     assert isinstance(result.holdout_auc, float)
     assert isinstance(result.dataset_sha256, str)
     assert result.dataset_sha256 != ""
+
+
+def test_run_stage1_training_uses_injected_adapters(tmp_path: Path) -> None:
+    registry = InMemoryModelRegistry()
+    store = _store_with_synthetic_credit()
+
+    result = run_stage1_training(
+        repo_path=tmp_path / "feature_repo",
+        data_dir=tmp_path / "feast_data",
+        artifact_dir=tmp_path / "artifacts",
+        feature_store=store,
+        model_registry=registry,
+    )
+
+    assert result.model_name == "credit_risk_batch"
+    assert result.challenger_registered is True
+    assert result.challenger_version is not None
+    assert isinstance(result.gate_passed, bool)
+    assert isinstance(result.promoted, bool)
+    assert isinstance(result.holdout_auc, float)
+    assert isinstance(result.dataset_sha256, str)
+    assert result.dataset_sha256 != ""
+    assert result.registry_backend == "in_memory"
+    if result.promoted:
+        champion = registry.get_champion("credit_risk_batch")
+        assert champion is not None
+        assert champion.version == result.champion_version
+    else:
+        assert registry.get_challenger("credit_risk_batch") is not None

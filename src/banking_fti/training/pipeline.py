@@ -668,24 +668,36 @@ def run_stage1_training(
     colab_session_name: str | None = None,
     colab_runtime_id: str | None = None,
     cloud_metadata: Mapping[str, str] | None = None,
+    feature_store: FeatureStore | None = None,
+    model_registry: ModelRegistry | None = None,
 ) -> TrainingResult:
-    """Run Stage 1 Training Pipeline against FeastFeatureStore and configured ModelRegistry."""
-    from banking_fti.adapters.feast_store import FeastFeatureStore
-    from banking_fti.adapters.in_memory_model_registry import InMemoryModelRegistry
+    """Run Stage 1 Training Pipeline against the configured FeatureStore and ModelRegistry.
 
-    store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
-    resolved_uri = (mlflow_tracking_uri or "").strip()
-    registry: ModelRegistry
-    if resolved_uri:
-        from banking_fti.adapters.mlflow_registry import MlflowModelRegistry
+    The Feast FeatureStore and MLflow/in-memory ModelRegistry are constructed by
+    default. Orchestration and tests may inject either collaborator instead.
+    """
+    store = feature_store
+    if store is None:
+        from banking_fti.adapters.feast_store import FeastFeatureStore
 
-        registry = MlflowModelRegistry(
-            tracking_uri=resolved_uri,
-            experiment_name=mlflow_experiment,
-            environment=mlflow_environment,
-        )
-    else:
-        registry = InMemoryModelRegistry()
+        store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
+
+    registry = model_registry
+    if registry is None:
+        resolved_uri = (mlflow_tracking_uri or "").strip()
+        if resolved_uri:
+            from banking_fti.adapters.mlflow_registry import MlflowModelRegistry
+
+            registry = MlflowModelRegistry(
+                tracking_uri=resolved_uri,
+                experiment_name=mlflow_experiment,
+                environment=mlflow_environment,
+            )
+        else:
+            from banking_fti.adapters.in_memory_model_registry import InMemoryModelRegistry
+
+            registry = InMemoryModelRegistry()
+
     pipeline = TrainingPipeline(
         feature_store=store,
         model_registry=registry,
