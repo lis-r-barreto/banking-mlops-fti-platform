@@ -716,13 +716,13 @@ def test_cli_plan_promotion_reuses_release_branch_with_open_promotion_pr(
 
 
 def _open_release_pr_script() -> str:
-    """Return the github-script body for the open-release-pr job."""
+    """Return the github-script body for the develop-to-release job."""
     repo_root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
-        (repo_root / ".github" / "workflows" / "promotion.yml").read_text(encoding="utf-8")
+        (repo_root / ".github" / "workflows" / "pr-promotion.yml").read_text(encoding="utf-8")
     )
     script = ""
-    for step in workflow["jobs"]["open-release-pr"]["steps"]:
+    for step in workflow["jobs"]["develop-to-release"]["steps"]:
         with_ = step.get("with") or {}
         if isinstance(with_.get("script"), str):
             script = with_["script"]
@@ -810,8 +810,8 @@ def test_ci_workflow_least_privilege_and_decoupled_pr_lint() -> None:
 
     triggers = workflow[True]
     assert "schedule" not in triggers
-    assert triggers["push"]["branches"] == ["feature/**"]
-    assert triggers["pull_request"]["branches"] == ["develop"]
+    assert triggers["push"]["branches"] == ["feature/**", "develop", "release/v*", "main"]
+    assert triggers["pull_request"]["branches"] == ["develop", "release/v*", "main"]
     assert workflow.get("permissions") == {"contents": "read"}
 
     jobs = workflow["jobs"]
@@ -834,62 +834,6 @@ def test_ci_workflow_least_privilege_and_decoupled_pr_lint() -> None:
         for step in jobs["open-develop-pr"]["steps"]
     )
     assert "validate-commits" not in open_pr_text
-
-
-def test_cd_pipeline_workflow_mlops_level2_environments_and_artifact_progression() -> None:
-    repo_root = Path(__file__).resolve().parents[2]
-    workflow = yaml.safe_load(
-        (repo_root / ".github" / "workflows" / "cd-pipeline.yml").read_text("utf-8")
-    )
-
-    triggers = workflow[True]
-    assert "schedule" not in triggers
-    assert workflow.get("permissions") == {"contents": "read"}
-
-    jobs = workflow["jobs"]
-
-    dev_job = jobs["dev-validate"]
-    assert dev_job["environment"] == "dev"
-    assert dev_job["permissions"] == {"contents": "read", "packages": "write"}
-    dev_text = "\n".join(str(step.get("run", "")) for step in dev_job["steps"])
-    assert "make check" not in dev_text
-    assert "docker compose" in dev_text
-    assert "serve-batch" in dev_text
-
-    hom_job = jobs["hom-validate"]
-    assert hom_job["environment"] == "hom"
-    assert hom_job["permissions"] == {"contents": "read", "packages": "write"}
-    hom_text = "\n".join(str(step.get("run", "")) for step in hom_job["steps"])
-    assert "make check" not in hom_text
-    assert "imagetools create" in hom_text
-    assert "rc-" in hom_text
-    assert "@challenger" in hom_text
-
-    tag_job = jobs["tag-release"]
-    assert tag_job["environment"] == "prd"
-    assert tag_job["permissions"] == {"contents": "write", "packages": "write"}
-    tag_text = "\n".join(
-        str(step.get("run", "")) + "\n" + str(step.get("with", {}).get("script", ""))
-        for step in tag_job["steps"]
-    )
-    assert "imagetools create" in tag_text
-    assert "createRelease" in tag_text
-    assert "feast" in tag_text
-
-    backmerge_job = jobs["open-backmerge-pr"]
-    assert backmerge_job["permissions"] == {"contents": "read", "pull-requests": "write"}
-    backmerge_text = "\n".join(
-        str(step.get("with", {}).get("script", "")) for step in backmerge_job["steps"]
-    )
-    assert "main-to-develop" in backmerge_text
-
-    open_release_job = jobs["open-release-pr"]
-    assert open_release_job["permissions"]["actions"] == "write"
-    open_release_text = "\n".join(
-        str(step.get("with", {}).get("script", "")) for step in open_release_job["steps"]
-    )
-    assert "repos.merge" in open_release_text
-    assert "createWorkflowDispatch" in open_release_text
 
 
 def test_plan_feature_to_develop_pr_does_not_abort_on_historical_non_conventional_commits() -> None:

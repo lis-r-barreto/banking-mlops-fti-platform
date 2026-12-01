@@ -1,4 +1,4 @@
-name: Pipeline CI & Feature PR Promotion
+name: CI - Quality Gate & Feature PR
 
 on:
   push:
@@ -99,7 +99,7 @@ jobs:
         run: make check
 
   open-develop-pr:
-    name: Auto-Open PR (feature/* -> develop, Manual Merge)
+    name: "Open PR: feature/* -> develop (manual merge)"
     needs: governance-and-quality
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/heads/feature/')
     runs-on: ubuntu-latest

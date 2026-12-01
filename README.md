@@ -23,6 +23,13 @@ The platform is pivoting to local-first Continuous Training orchestration (Apach
 
 GitHub Actions is a quality gate only: branch/commit governance, lint, format check, strict typecheck, offline tests, and non-deploying PR promotion. It does not train, retrain, promote, deploy, or roll back models. Continuous Training and synchronized rollback are local responsibilities; see issue #53.
 
+## GitHub Actions Workflows
+
+- `ci.yml` — quality gate plus feature→develop PR opening.
+- `pr-promotion.yml` — non-deploying GitFlow release-flow PR promotion: develop→release, release→main, main→develop.
+
+There is no GitHub Actions CD workflow. Continuous Training, model promotion, deployment and rollback are local responsibilities; see Local CT & Rollback below.
+
 ## Local CT & Rollback
 
 Continuous Training and synchronized rollback are local responsibilities. The existing local FTI commands are available now:
@@ -44,9 +51,9 @@ All contributors and automated agents follow strict English **Gitflow**, **Conve
 - **Commit headers & PR titles:** `<type>[optional scope][!]: <description>` in lowercase imperative English (`<= 72` chars, no trailing period).
 - **Automated PR promotion (manual merge mandatory):**
   1. `push` to `feature/*` -> `ci.yml` -> auto-opens PR `feature/* -> develop` (manual merge).
-  2. Merge to `develop` -> `promotion.yml` -> auto-opens PR `develop -> release/vX.Y.Z` (manual merge).
-  3. Merge to `release/vX.Y.Z` -> `promotion.yml` -> auto-opens PR `release/vX.Y.Z -> main` (manual merge).
-  4. Merge to `main` -> `promotion.yml` -> auto-opens back-merge PR `main -> develop` (manual merge).
+  2. Merge to `develop` -> `pr-promotion.yml` -> auto-opens PR `develop -> release/vX.Y.Z` (manual merge).
+  3. Merge to `release/vX.Y.Z` -> `pr-promotion.yml` -> auto-opens PR `release/vX.Y.Z -> main` (manual merge).
+  4. Merge to `main` -> `pr-promotion.yml` -> auto-opens back-merge PR `main -> develop` (manual merge).
 
 ### GitHub Repository Settings & Branch Protection
 

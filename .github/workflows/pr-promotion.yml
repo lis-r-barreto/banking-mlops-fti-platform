@@ -1,4 +1,4 @@
-name: Banking GitFlow PR Promotion (Non-Deploying)
+name: GitFlow PR Promotion - Release Flow (Non-Deploying)
 
 on:
   push:
@@ -12,13 +12,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: promotion-${{ github.ref }}
+  group: pr-promotion-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
 
-  open-release-pr:
-    name: Auto-Open PR (develop -> release/vX.Y.Z, Manual Merge)
+  develop-to-release:
+    name: "Open PR: develop -> release/vX.Y.Z (manual merge)"
     if: github.ref == 'refs/heads/develop'
     runs-on: ubuntu-latest
     permissions:
@@ -165,7 +165,7 @@ jobs:
                   await github.rest.actions.createWorkflowDispatch({
                     owner,
                     repo,
-                    workflow_id: "promotion.yml",
+                    workflow_id: "pr-promotion.yml",
                     ref: activeRelease,
                   });
                 }
@@ -241,8 +241,8 @@ jobs:
               });
             }
 
-  open-main-pr:
-    name: Auto-Open PR (release/vX.Y.Z -> main, Manual Merge)
+  release-to-main:
+    name: "Open PR: release/vX.Y.Z -> main (manual merge)"
     if: startsWith(github.ref, 'refs/heads/release/v')
     runs-on: ubuntu-latest
     permissions:
@@ -318,8 +318,8 @@ jobs:
               core.info(`No PR update needed for ${releaseBranch} -> main.`);
             }
 
-  open-backmerge-pr:
-    name: Auto-Open Back-Merge PR (main -> develop, Manual Merge)
+  main-to-develop:
+    name: "Open back-merge PR: main -> develop (manual merge)"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:

@@ -16,12 +16,13 @@ _REPO_ROOT = Path(__file__).resolve().parents[2]
 _WORKFLOWS = _REPO_ROOT / ".github" / "workflows"
 _SCRIPTS = _REPO_ROOT / ".github" / "scripts"
 
-_ACTIVE_WORKFLOWS = {"ci.yml", "promotion.yml"}
+_ACTIVE_WORKFLOWS = {"ci.yml", "pr-promotion.yml"}
 _REMOVED_WORKFLOWS = {
     "cd-pipeline.yml",
     "cd-model.yml",
     "ct-train.yml",
     "fp-ingest.yml",
+    "promotion.yml",
     "rollback.yml",
 }
 _REMOVED_SCRIPTS = {
@@ -107,29 +108,29 @@ def test_ci_workflow_is_the_quality_gate() -> None:
 
 
 def test_promotion_workflow_has_only_non_deploying_pr_jobs() -> None:
-    workflow = _load_workflow("promotion.yml")
+    workflow = _load_workflow("pr-promotion.yml")
     on_block = _workflow_on(workflow)
 
     assert set(on_block["push"]["branches"]) == {"develop", "release/v*", "main"}
     assert "schedule" not in on_block
 
     jobs = workflow["jobs"]
-    assert set(jobs) == {"open-release-pr", "open-main-pr", "open-backmerge-pr"}
+    assert set(jobs) == {"develop-to-release", "release-to-main", "main-to-develop"}
     for job in jobs.values():
         assert "environment" not in job
 
     open_release_script = "\n".join(
-        str(step.get("with", {}).get("script", "")) for step in jobs["open-release-pr"]["steps"]
+        str(step.get("with", {}).get("script", "")) for step in jobs["develop-to-release"]["steps"]
     )
     assert "--merged-release-branches-json" in open_release_script
     assert "--main-commit-range" in open_release_script
     assert '"branch", "-r", "--merged", "origin/main"' in open_release_script
-    assert 'workflow_id: "promotion.yml"' in open_release_script
+    assert 'workflow_id: "pr-promotion.yml"' in open_release_script
     assert "pulls.create(" in open_release_script
     assert "pulls.update(" in open_release_script
     assert "auto_merge" not in open_release_script
 
-    for job_name in ("open-main-pr", "open-backmerge-pr"):
+    for job_name in ("release-to-main", "main-to-develop"):
         script = "\n".join(
             str(step.get("with", {}).get("script", "")) for step in jobs[job_name]["steps"]
         )
