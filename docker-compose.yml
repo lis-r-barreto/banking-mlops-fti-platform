@@ -94,8 +94,76 @@ services:
       - feast_data:/app/feature_repo/data
       - prediction_artifacts:/app/artifacts/predictions
 
+  airflow-postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+      POSTGRES_DB: airflow
+    volumes:
+      - airflow_postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U airflow -d airflow"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  airflow:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.airflow
+    image: banking-fti-airflow:local
+    depends_on:
+      airflow-postgres:
+        condition: service_healthy
+    environment:
+      <<: *feast-env
+      FEAST_REPO_PATH: /opt/banking-fti/feature_repo
+      FEAST_DATA_DIR: /opt/banking-fti/feature_repo/data
+      RAW_DATA_DIR: /opt/banking-fti/data/raw
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
+      AIRFLOW__CORE__FERNET_KEY: n2NXyCZ5ITjL1pnNSBIbdN9Ex-PlGPLqYDGq_OQYmtE=
+      AIRFLOW__CORE__MAX_ACTIVE_TASKS: "16"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow-postgres:5432/airflow
+      AIRFLOW__WEBSERVER__RBAC: "false"
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./dags:/opt/airflow/dags
+      - airflow_logs:/opt/airflow/logs
+      - airflow_plugins:/opt/airflow/plugins
+      - ./feature_repo:/opt/banking-fti/feature_repo
+      - ./data/raw:/opt/banking-fti/data/raw
+      - model_artifacts:/opt/banking-fti/artifacts/models
+      - prediction_artifacts:/opt/banking-fti/artifacts/predictions
+    command: ["standalone"]
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 60
+
+  static-serve:
+    image: nginx:1.27-alpine
+    volumes:
+      - prediction_artifacts:/usr/share/nginx/html/predictions:ro
+    ports:
+      - "8081:80"
+    healthcheck:
+      test: ["CMD", "wget", "--no-verbose", "--tries=1", "--spider", "http://127.0.0.1:80/"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 10
+
 volumes:
   feast_data: {}
   model_artifacts: {}
   mlflow_data: {}
   prediction_artifacts: {}
+  airflow_postgres_data: {}
+  airflow_logs: {}
+  airflow_plugins: {}
