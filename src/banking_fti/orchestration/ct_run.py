@@ -246,7 +246,9 @@ def _swap_bundle(staging_dir: Path, published_dir: Path) -> None:
     published_dir.mkdir(parents=True, exist_ok=True)
     for artifact in sorted(staging_dir.iterdir()):
         if artifact.is_file():
-            os.replace(artifact, published_dir / artifact.name)
+            target = published_dir / artifact.name
+            os.replace(artifact, target)
+            os.chmod(target, 0o644)
 
 
 class CTRun:

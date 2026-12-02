@@ -91,6 +91,7 @@ def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
 
     airflow_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.airflow").read_text(encoding="utf-8")
     assert "apache/airflow:2.11.2" in airflow_dockerfile
+    assert "USER root" not in airflow_dockerfile
     assert "--extra feature --extra train --extra serve" in airflow_dockerfile
     assert "banking_fti.orchestration" not in airflow_dockerfile
 
@@ -204,7 +205,10 @@ def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
     assert "./dags:/opt/airflow/dags" in airflow_svc["volumes"]
     assert "airflow_logs:/opt/airflow/logs" in airflow_svc["volumes"]
     assert "airflow_plugins:/opt/airflow/plugins" in airflow_svc["volumes"]
-    assert "prediction_artifacts:/opt/banking-fti/artifacts/predictions" in airflow_svc["volumes"]
+    assert (
+        "prediction_artifacts:/home/airflow/banking-fti/artifacts/predictions"
+        in airflow_svc["volumes"]
+    )
     airflow_env = airflow_svc.get("environment", {})
     airflow_env_keys = (
         list(airflow_env.keys()) if isinstance(airflow_env, dict) else list(airflow_env)
