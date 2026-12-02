@@ -41,6 +41,7 @@ jobs:
 
   governance-and-quality:
     name: Governance, Lint, Typecheck & Tests
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -443,6 +443,23 @@ def extract_release_version_from_commit(message: str) -> str | None:
     return None
 
 
+def resolve_active_release_branch(
+    existing_release_branches: Sequence[str],
+    merged_release_branches: Sequence[str] = (),
+) -> str | None:
+    """Return the highest-SemVer unmerged ``release/vX.Y.Z`` branch, if any."""
+    merged = set(merged_release_branches)
+    unmerged = sorted(
+        (
+            b
+            for b in existing_release_branches
+            if RELEASE_BRANCH_RE.fullmatch(b) and b not in merged
+        ),
+        key=lambda b: SemVer.parse(b.removeprefix("release/")),
+    )
+    return unmerged[-1] if unmerged else None
+
+
 def plan_develop_to_release_pr(
     latest_main_tag: str | None,
     commits_since_main: Sequence[str],
