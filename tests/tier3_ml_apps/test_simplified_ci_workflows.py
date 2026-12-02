@@ -119,19 +119,37 @@ def test_promotion_workflow_has_only_non_deploying_pr_jobs() -> None:
     for job in jobs.values():
         assert "environment" not in job
 
-    open_release_script = "\n".join(
+    open_release_step = "\n".join(
         str(step.get("with", {}).get("script", "")) for step in jobs["develop-to-release"]["steps"]
     )
+    assert "promote_develop_to_release.cjs" in open_release_step
+
+    open_release_script = (_SCRIPTS / "promote_develop_to_release.cjs").read_text(encoding="utf-8")
     assert "--merged-release-branches-json" in open_release_script
     assert "--main-commit-range" in open_release_script
     assert '"branch", "-r", "--merged", "origin/main"' in open_release_script
     assert 'workflow_id: "pr-promotion.yml"' in open_release_script
-    assert "pulls.create(" in open_release_script
-    assert "pulls.update(" in open_release_script
+    assert "applyPrPlan(" in open_release_script
     assert "auto_merge" not in open_release_script
 
+    apply_helper = (_SCRIPTS / "apply_pr_plan.cjs").read_text(encoding="utf-8")
+    assert "pulls.create(" in apply_helper
+    assert "pulls.update(" in apply_helper
+    assert "auto_merge" not in apply_helper
+
+    stage_helper = (_SCRIPTS / "promote_stage.cjs").read_text(encoding="utf-8")
+    assert "plan-promotion" in stage_helper
     for job_name in ("release-to-main", "main-to-develop"):
         script = "\n".join(
             str(step.get("with", {}).get("script", "")) for step in jobs[job_name]["steps"]
         )
-        assert "plan-promotion" in script
+        assert "promote_stage.cjs" in script
+
+    main_job = jobs["main-to-develop"]
+    assert main_job["permissions"]["contents"] == "write"
+    main_raw = "\n".join(str(step) for step in main_job["steps"])
+    assert "tag_release.cjs" in main_raw
+    tag_helper = (_SCRIPTS / "tag_release.cjs").read_text(encoding="utf-8")
+    assert "resolve-release-tag" in tag_helper
+    assert "refs/tags/${releaseTag}" in tag_helper
+    assert "createRelease" in tag_helper

@@ -1,0 +1,23 @@
+name: Setup Repo and uv
+description: Checkout repository with full history, install uv, and sync dependencies.
+inputs:
+  extras:
+    description: Extra dependency groups to pass to uv sync (e.g. "--extra dev")
+    required: false
+    default: "--extra dev"
+runs:
+  using: composite
+  steps:
+    - name: Checkout repository
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        enable-cache: true
+
+    - name: Sync dependencies
+      shell: bash
+      run: uv sync ${{ inputs.extras }}

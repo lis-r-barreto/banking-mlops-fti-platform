@@ -716,17 +716,19 @@ def test_cli_plan_promotion_reuses_release_branch_with_open_promotion_pr(
 
 
 def _open_release_pr_script() -> str:
-    """Return the github-script body for the develop-to-release job."""
+    """Return the develop-to-release promotion script referenced by pr-promotion.yml."""
     repo_root = Path(__file__).resolve().parents[2]
     workflow = yaml.safe_load(
         (repo_root / ".github" / "workflows" / "pr-promotion.yml").read_text(encoding="utf-8")
     )
-    script = ""
-    for step in workflow["jobs"]["develop-to-release"]["steps"]:
-        with_ = step.get("with") or {}
-        if isinstance(with_.get("script"), str):
-            script = with_["script"]
-    return script
+    workflow_scripts = "\n".join(
+        str((step.get("with") or {}).get("script", ""))
+        for step in workflow["jobs"]["develop-to-release"]["steps"]
+    )
+    assert "promote_develop_to_release.cjs" in workflow_scripts
+    return (repo_root / ".github" / "scripts" / "promote_develop_to_release.cjs").read_text(
+        encoding="utf-8"
+    )
 
 
 def test_cd_pipeline_open_release_pr_logs_plan_before_actions() -> None:
@@ -735,8 +737,7 @@ def test_cd_pipeline_open_release_pr_logs_plan_before_actions() -> None:
     log_marker = "`Promotion plan: ${JSON.stringify("
     assert log_marker in script
     assert script.index(log_marker) < script.index("createRef(")
-    assert script.index(log_marker) < script.index("pulls.create(")
-    assert script.index(log_marker) < script.index("pulls.update(")
+    assert script.index(log_marker) < script.index("applyPrPlan(")
 
 
 def test_cd_pipeline_create_ref_only_swallows_existing_reference() -> None:
@@ -752,15 +753,18 @@ def test_cd_pipeline_verifies_base_branch_exists_before_pull_request() -> None:
     assert "ref: `heads/${plan.base}`" in script
     assert "does not exist" in script
     assert "err.status !== 404" in script
-    assert script.index("ref: `heads/${plan.base}`") < script.index("pulls.create(")
-    assert script.index("ref: `heads/${plan.base}`") < script.index("pulls.update(")
+    assert script.index("ref: `heads/${plan.base}`") < script.index("applyPrPlan(")
 
 
 def test_cd_pipeline_pull_request_creation_keeps_auto_merge_disabled() -> None:
     script = _open_release_pr_script()
-    assert "pulls.create({" in script
-    assert "pulls.update({" in script
+    assert "applyPrPlan(" in script
     assert "auto_merge" not in script
+    helper_path = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "apply_pr_plan.cjs"
+    helper = helper_path.read_text(encoding="utf-8")
+    assert "pulls.create({" in helper
+    assert "pulls.update({" in helper
+    assert "auto_merge" not in helper
 
 
 def test_plan_develop_to_release_pr_ignores_release_commit_on_main_for_open_promotion_pr() -> None:
