@@ -122,6 +122,10 @@ def test_ci_workflow_is_the_quality_gate() -> None:
     }
     assert on_block["pull_request"]["branches"] == ["develop", "release/v*", "main"]
     assert "schedule" not in on_block
+    assert (
+        workflow["jobs"]["governance-and-quality"]["if"]
+        == "github.event_name != 'pull_request' || github.event.pull_request.head.repo.fork"
+    )
 
     raw = (_WORKFLOWS / "ci.yml").read_text(encoding="utf-8")
     assert "Run quality checks and offline pytest" in raw
