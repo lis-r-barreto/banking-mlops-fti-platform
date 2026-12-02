@@ -89,6 +89,24 @@ def test_active_workflows_do_not_train_deploy_or_rollback() -> None:
             assert token not in raw, f"{name} contains forbidden token {token!r}"
 
 
+def test_local_composite_action_is_preceded_by_checkout() -> None:
+    for name in sorted(_ACTIVE_WORKFLOWS):
+        workflow = _load_workflow(name)
+        for job_name, job in workflow["jobs"].items():
+            uses_list = [str(step.get("uses", "")) for step in job["steps"]]
+            if any(u.startswith("./.github/actions/") for u in uses_list):
+                checkout_idx = next(
+                    (i for i, u in enumerate(uses_list) if u.startswith("actions/checkout@")),
+                    None,
+                )
+                local_idx = next(
+                    i for i, u in enumerate(uses_list) if u.startswith("./.github/actions/")
+                )
+                assert checkout_idx is not None and checkout_idx < local_idx, (
+                    f"{name}:{job_name} must run actions/checkout before local composite action"
+                )
+
+
 def test_ci_workflow_is_the_quality_gate() -> None:
     workflow = _load_workflow("ci.yml")
     on_block = _workflow_on(workflow)
@@ -119,19 +137,37 @@ def test_promotion_workflow_has_only_non_deploying_pr_jobs() -> None:
     for job in jobs.values():
         assert "environment" not in job
 
-    open_release_script = "\n".join(
+    open_release_step = "\n".join(
         str(step.get("with", {}).get("script", "")) for step in jobs["develop-to-release"]["steps"]
     )
+    assert "promote_develop_to_release.cjs" in open_release_step
+
+    open_release_script = (_SCRIPTS / "promote_develop_to_release.cjs").read_text(encoding="utf-8")
     assert "--merged-release-branches-json" in open_release_script
     assert "--main-commit-range" in open_release_script
     assert '"branch", "-r", "--merged", "origin/main"' in open_release_script
     assert 'workflow_id: "pr-promotion.yml"' in open_release_script
-    assert "pulls.create(" in open_release_script
-    assert "pulls.update(" in open_release_script
+    assert "applyPrPlan(" in open_release_script
     assert "auto_merge" not in open_release_script
 
+    apply_helper = (_SCRIPTS / "apply_pr_plan.cjs").read_text(encoding="utf-8")
+    assert "pulls.create(" in apply_helper
+    assert "pulls.update(" in apply_helper
+    assert "auto_merge" not in apply_helper
+
+    stage_helper = (_SCRIPTS / "promote_stage.cjs").read_text(encoding="utf-8")
+    assert "plan-promotion" in stage_helper
     for job_name in ("release-to-main", "main-to-develop"):
         script = "\n".join(
             str(step.get("with", {}).get("script", "")) for step in jobs[job_name]["steps"]
         )
-        assert "plan-promotion" in script
+        assert "promote_stage.cjs" in script
+
+    main_job = jobs["main-to-develop"]
+    assert main_job["permissions"]["contents"] == "write"
+    main_raw = "\n".join(str(step) for step in main_job["steps"])
+    assert "tag_release.cjs" in main_raw
+    tag_helper = (_SCRIPTS / "tag_release.cjs").read_text(encoding="utf-8")
+    assert "resolve-release-tag" in tag_helper
+    assert "refs/tags/${releaseTag}" in tag_helper
+    assert "createRelease" in tag_helper

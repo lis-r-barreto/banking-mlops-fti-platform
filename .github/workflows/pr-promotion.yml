@@ -16,7 +16,6 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-
   develop-to-release:
     name: "Open PR: develop -> release/vX.Y.Z (manual merge)"
     if: github.ref == 'refs/heads/develop'
@@ -26,220 +25,17 @@ jobs:
       contents: write
       pull-requests: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync dev dependencies
-        run: uv sync --extra dev
+      - uses: ./.github/actions/setup-repo-uv
 
       - name: Compute SemVer and open or update develop -> release PR (auto-merge disabled)
         uses: actions/github-script@v7
         with:
           script: |
-            const { execFileSync } = require("node:child_process");
-            const { owner, repo } = context.repo;
-
-            execFileSync(
-              "git",
-              ["fetch", "origin", "+refs/heads/*:refs/remotes/origin/*", "--tags"],
-              { stdio: "inherit" },
-            );
-
-            let latestTag = "";
-            try {
-              const tagsRaw = execFileSync(
-                "git",
-                ["tag", "--merged", "origin/main", "--list", "v*", "--sort=-v:refname"],
-                { encoding: "utf8" },
-              );
-              latestTag =
-                tagsRaw
-                  .split(/\r?\n/)
-                  .map((line) => line.trim())
-                  .find((line) => /^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(line)) || "";
-            } catch {
-              latestTag = "";
-            }
-
-            const { data: refs } = await github.rest.git.listMatchingRefs({
-              owner,
-              repo,
-              ref: "heads/release/v",
-            });
-            const existingReleases = refs.map((item) => item.ref.replace("refs/heads/", ""));
-
-            const mergedRaw = execFileSync(
-              "git",
-              ["branch", "-r", "--merged", "origin/main", "--list", "origin/release/v*"],
-              { encoding: "utf8" },
-            );
-            const mergedReleases = mergedRaw
-              .split(/\r?\n/)
-              .map((line) => line.trim().replace(/^origin\//, ""))
-              .filter(Boolean);
-
-            const { data: openPrs } = await github.rest.pulls.list({
-              owner,
-              repo,
-              state: "open",
-              head: `${owner}:develop`,
-            });
-
-            const parseSemver = (branch) =>
-              branch
-                .replace(/^release\/v/, "")
-                .split(".")
-                .map((n) => Number.parseInt(n, 10));
-            const cmpSemver = (a, b) => {
-              const pa = parseSemver(a);
-              const pb = parseSemver(b);
-              for (let i = 0; i < 3; i += 1) {
-                if (pa[i] !== pb[i]) return pa[i] - pb[i];
-              }
-              return 0;
-            };
-            const unmergedReleases = existingReleases
-              .filter((branch) => !mergedReleases.includes(branch))
-              .sort(cmpSemver);
-            const activeRelease = unmergedReleases.at(-1);
-            const cliArgs = [
-              "run",
-              "python",
-              "-m",
-              "banking_fti.governance.cli",
-              "plan-promotion",
-              "--stage",
-              "develop-to-release",
-              "--latest-tag",
-              latestTag,
-              "--commit-range",
-              "origin/main..HEAD",
-              "--main-commit-range",
-              "origin/main",
-              "--existing-release-branches-json",
-              JSON.stringify(existingReleases),
-              "--merged-release-branches-json",
-              JSON.stringify(mergedReleases),
-              "--open-prs-json",
-              JSON.stringify(openPrs),
-            ];
-            if (activeRelease) {
-              cliArgs.push("--release-commit-range", `origin/${activeRelease}..HEAD`);
-            }
-
-            const planJson = execFileSync("uv", cliArgs, { encoding: "utf8" });
-            const plan = JSON.parse(planJson);
-
-            core.info(
-              `Promotion plan: ${JSON.stringify({
-                action: plan.action,
-                head: plan.head,
-                base: plan.base,
-                create_base_from_ref: plan.create_base_from_ref,
-                existing_pr_number: plan.existing_pr_number,
-              })}`,
-            );
-
-            if (plan.action === "noop") {
-              core.info(plan.body || "No release PR action required.");
-              return;
-            }
-
-            if (activeRelease && plan.base === activeRelease && plan.action === "create") {
-              try {
-                const mergeResp = await github.rest.repos.merge({
-                  owner,
-                  repo,
-                  base: activeRelease,
-                  head: "develop",
-                  commit_message: `chore(release): merge develop into ${activeRelease}`,
-                });
-                if (mergeResp.status === 201) {
-                  await github.rest.actions.createWorkflowDispatch({
-                    owner,
-                    repo,
-                    workflow_id: "pr-promotion.yml",
-                    ref: activeRelease,
-                  });
-                }
-                core.info(`Accumulated develop into existing ${activeRelease}; keeping single release -> main PR.`);
-                return;
-              } catch (err) {
-                if (err.status !== 409) {
-                  throw err;
-                }
-                core.warning(`Merge conflict accumulating develop into ${activeRelease}; falling back to PR.`);
-              }
-            }
-
-            if (plan.create_base_from_ref) {
-              const { data: mainRef } = await github.rest.git.getRef({
-                owner,
-                repo,
-                ref: `heads/${plan.create_base_from_ref}`,
-              });
-              try {
-                await github.rest.git.createRef({
-                  owner,
-                  repo,
-                  ref: `refs/heads/${plan.base}`,
-                  sha: mainRef.object.sha,
-                });
-              } catch (err) {
-                const alreadyExists =
-                  err.status === 422 &&
-                  /reference already exists/i.test(String(err.message ?? ""));
-                if (alreadyExists) {
-                  core.info(`Release branch ${plan.base} already exists; continuing.`);
-                } else {
-                  core.error(
-                    `Failed to create release branch ${plan.base}: ${err.message}`,
-                  );
-                  throw err;
-                }
-              }
-            }
-
-            try {
-              await github.rest.git.getRef({
-                owner,
-                repo,
-                ref: `heads/${plan.base}`,
-              });
-            } catch (err) {
-              if (err.status !== 404) {
-                throw err;
-              }
-              throw new Error(
-                `Promotion PR base branch '${plan.base}' does not exist; cannot open PR from '${plan.head}'.`,
-              );
-            }
-
-            if (plan.action === "create") {
-              await github.rest.pulls.create({
-                owner,
-                repo,
-                title: plan.title,
-                body: plan.body,
-                head: plan.head,
-                base: plan.base,
-              });
-            } else if (plan.action === "update") {
-              await github.rest.pulls.update({
-                owner,
-                repo,
-                pull_number: plan.existing_pr_number,
-                title: plan.title,
-                body: plan.body,
-              });
-            }
+            const { runDevelopToRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_develop_to_release.cjs`);
+            await runDevelopToRelease({ github, core, context });
 
   release-to-main:
     name: "Open PR: release/vX.Y.Z -> main (manual merge)"
@@ -249,150 +45,41 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync dev dependencies
-        run: uv sync --extra dev
+      - uses: ./.github/actions/setup-repo-uv
 
       - name: Idempotently open or update release -> main PR (auto-merge disabled)
         uses: actions/github-script@v7
         with:
           script: |
-            const { execFileSync } = require("node:child_process");
-            const { owner, repo } = context.repo;
-            const releaseBranch = context.ref.replace("refs/heads/", "");
-
-            const { data: openPrs } = await github.rest.pulls.list({
-              owner,
-              repo,
-              state: "open",
-              head: `${owner}:${releaseBranch}`,
-              base: "main",
-            });
-
-            const planJson = execFileSync(
-              "uv",
-              [
-                "run",
-                "python",
-                "-m",
-                "banking_fti.governance.cli",
-                "plan-promotion",
-                "--stage",
-                "release-to-main",
-                "--release-branch",
-                releaseBranch,
-                "--open-prs-json",
-                JSON.stringify(openPrs),
-              ],
-              { encoding: "utf8" },
-            );
-            const plan = JSON.parse(planJson);
-
-            if (plan.action === "create") {
-              await github.rest.pulls.create({
-                owner,
-                repo,
-                title: plan.title,
-                body: plan.body,
-                head: plan.head,
-                base: plan.base,
-              });
-            } else if (plan.action === "update") {
-              await github.rest.pulls.update({
-                owner,
-                repo,
-                pull_number: plan.existing_pr_number,
-                title: plan.title,
-                body: plan.body,
-              });
-            } else {
-              core.info(`No PR update needed for ${releaseBranch} -> main.`);
-            }
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "release-to-main" });
 
   main-to-develop:
-    name: "Open back-merge PR: main -> develop (manual merge)"
+    name: "Tag Release & Open Back-Merge PR: main -> develop (manual merge)"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: read
+      contents: write
       pull-requests: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/setup-repo-uv
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
+      - name: Create SemVer release tag and GitHub Release on main
+        uses: actions/github-script@v7
         with:
-          enable-cache: true
-
-      - name: Sync governance dependencies
-        run: uv sync --extra dev
+          script: |
+            const { tagMainRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/tag_release.cjs`);
+            await tagMainRelease({ github, core, context });
 
       - name: Idempotently open or update main -> develop back-merge PR
         uses: actions/github-script@v7
         with:
           script: |
-            const { execFileSync } = require("node:child_process");
-            const { owner, repo } = context.repo;
-
-            execFileSync("git", ["fetch", "origin", "develop:refs/remotes/origin/develop"], { stdio: "inherit" });
-            const { data: openPrs } = await github.rest.pulls.list({
-              owner,
-              repo,
-              state: "open",
-              head: `${owner}:main`,
-              base: "develop",
-            });
-
-            const planJson = execFileSync(
-              "uv",
-              [
-                "run",
-                "python",
-                "-m",
-                "banking_fti.governance.cli",
-                "plan-promotion",
-                "--stage",
-                "main-to-develop",
-                "--commit-range",
-                "origin/develop..HEAD",
-                "--open-prs-json",
-                JSON.stringify(openPrs),
-              ],
-              { encoding: "utf8" },
-            );
-            const plan = JSON.parse(planJson);
-
-            if (plan.action === "noop") {
-              core.info(plan.body || "No main -> develop back-merge PR needed.");
-              return;
-            }
-            if (plan.action === "create") {
-              await github.rest.pulls.create({
-                owner,
-                repo,
-                title: plan.title,
-                body: plan.body,
-                head: plan.head,
-                base: plan.base,
-              });
-            } else if (plan.action === "update") {
-              await github.rest.pulls.update({
-                owner,
-                repo,
-                pull_number: plan.existing_pr_number,
-                title: plan.title,
-                body: plan.body,
-              });
-            }
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "main-to-develop" });

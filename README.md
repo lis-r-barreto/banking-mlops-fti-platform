@@ -10,14 +10,14 @@ Production-oriented banking ML platform combining the [**Hopsworks FTI (Feature 
 
 ## Current Direction
 
-The platform is pivoting to local-first Continuous Training orchestration (Apache Airflow `LocalExecutor` + Feast + MLflow + local serving). The cloud-first Stage 2/4 orchestration path is superseded; see issue #53.
+The platform uses a local-first Continuous Training orchestration architecture (Apache Airflow `LocalExecutor` + Feast + MLflow + local Nginx bundle serving). The earlier cloud-first Stage 2/4 orchestration path is superseded; see [ADR 0001](docs/adr/0001-local-first-ct-orchestration.md) and issue #53.
 
 | Area | Status |
 | :--- | :--- |
 | **Day-0** Banking GitFlow CI, Conventional Branch/Commits, SemVer & Auto-PR Chain | Implemented |
 | **Stage 1** Local FTI — `credit_risk_batch` (`F -> T -> I-Batch`, Feast Offline, MLflow, Docker) | Implemented |
-| **Local CT orchestration** — Airflow DAGs, local promotion, local rollback | In progress (#54–#61) |
-| **Cloud deployment** — Colab/DagsHub/Neon/Render/GitHub Pages | Deferred (design only) |
+| **Local CT orchestration** — Airflow `LocalExecutor` DAGs, local promotion, synchronized rollback | Implemented (#53–#61) |
+| **Cloud deployment** — AWS / Kubeflow future evolution | Deferred (design only) |
 
 ## CI/CD Posture
 
@@ -28,20 +28,67 @@ GitHub Actions is a quality gate only: branch/commit governance, lint, format ch
 - `ci.yml` — quality gate plus feature→develop PR opening.
 - `pr-promotion.yml` — non-deploying GitFlow release-flow PR promotion: develop→release, release→main, main→develop.
 
-There is no GitHub Actions CD workflow. Continuous Training, model promotion, deployment and rollback are local responsibilities; see Local CT & Rollback below.
+There is no GitHub Actions CD workflow. Continuous Training, model promotion, deployment and rollback are local responsibilities; see [Local Quickstart](#local-quickstart-zero-cloud-credentials) below.
 
-## Local CT & Rollback
+## Local Quickstart (Zero Cloud Credentials)
 
-Continuous Training and synchronized rollback are local responsibilities. The existing local FTI commands are available now:
+### 1. Start the Local Stack
 
 ```bash
-make up          # start the local Feast, MLflow, train and serve-batch stack
-make train       # run the Training Pipeline
-make serve-batch # run batch inference
-make down        # stop the stack
+make up          # Start Airflow (8080), MLflow (5000), static-serve (8081), Feast & FTI services
 ```
 
-The Airflow `LocalExecutor` CT orchestration and local synchronized rollback are being delivered under issue #53 and tickets #54–#61.
+Local UIs and outputs:
+
+- **Airflow UI (`LocalExecutor`):** `http://localhost:8080` (`ct_pipeline`, `feature_ingest`, `model_rollback` — schedules disabled by default)
+- **MLflow UI & Registry:** `http://localhost:5000`
+- **Published Batch Bundle:** `http://localhost:8081/predictions/credit_risk_batch/portfolio_report.html`
+- **Feast UI (optional):** `make feast-ui` (`http://localhost:8889`)
+
+### 2. One-Command CT Run
+
+Run the full local CT loop (`F -> T -> validate -> promote @champion -> I-Batch -> publish`) inside the Docker Compose stack (updating MLflow at `localhost:5000` and Nginx at `localhost:8081`) or standalone via the local Python CLI:
+
+```bash
+# In the Docker Compose stack (unpause once in Airflow UI or CLI before triggering)
+docker compose exec airflow airflow dags unpause ct_pipeline
+docker compose exec airflow airflow dags trigger ct_pipeline
+
+# Or standalone on the host (writes to ./artifacts/predictions and mlruns_local/)
+uv run python -m banking_fti.orchestration run --model credit_risk_batch --mode full
+```
+
+To refresh features only and emit the Airflow dataset signal (`ct_pipeline_ready`) that triggers `ct_pipeline`:
+
+```bash
+docker compose exec airflow airflow dags unpause feature_ingest
+docker compose exec airflow airflow dags trigger feature_ingest
+```
+
+For a standalone host-only feature refresh without Airflow:
+
+```bash
+uv run python -m banking_fti.orchestration run --model credit_risk_batch --mode features_only
+```
+
+### 3. Synchronized Rollback Drill
+
+Restore `@champion <- @previous`, verify `feature_view_version` compatibility (failing closed on mismatch), and atomically republish the batch bundle:
+
+```bash
+# In the Docker Compose stack
+docker compose exec airflow airflow dags unpause model_rollback
+docker compose exec airflow airflow dags trigger model_rollback
+
+# Or standalone on the host
+uv run python -m banking_fti.orchestration rollback --model credit_risk_batch
+```
+
+Repository-level rollback baseline: `release/v0.3.1` (`v0.3.1`). Model-level rollback baseline: `@previous`. See [ADR 0001](docs/adr/0001-local-first-ct-orchestration.md).
+
+```bash
+make down        # Stop the stack and remove local volumes
+```
 
 ## Banking GitFlow & Contributor Rules
 

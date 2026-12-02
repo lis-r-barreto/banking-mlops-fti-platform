@@ -23,42 +23,21 @@ concurrency:
 
 jobs:
   pr-commit-lint:
-    name: Conventional PR Title & Branch Lint
+    name: Conventional PR Title Lint
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - uses: ./.github/actions/setup-repo-uv
 
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync governance dependencies
-        run: uv sync --extra dev
-
-      - name: Validate Conventional Branch & PR Title
+      - name: Validate Conventional PR Title
         env:
-          HEAD_BRANCH: ${{ github.head_ref }}
           PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          case "$HEAD_BRANCH" in
-            develop|main)
-              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-protected
-              ;;
-            release/v*)
-              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-release
-              ;;
-            *)
-              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH"
-              ;;
-          esac
-          uv run python -m banking_fti.governance.cli validate-commits --pr-title "$PR_TITLE"
+        run: uv run python -m banking_fti.governance.cli validate-commits --pr-title "$PR_TITLE"
 
   governance-and-quality:
     name: Governance, Lint, Typecheck & Tests
@@ -66,34 +45,17 @@ jobs:
     permissions:
       contents: read
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
+      - uses: ./.github/actions/setup-repo-uv
         with:
-          enable-cache: true
-
-      - name: Sync dev dependencies
-        run: uv sync --extra feature --extra train --extra dev
+          extras: "--extra feature --extra train --extra dev"
 
       - name: Validate Conventional Branch 1.0.0
         env:
           HEAD_BRANCH: ${{ github.event_name == 'pull_request' && github.head_ref || github.ref_name }}
-        run: |
-          case "$HEAD_BRANCH" in
-            develop|main)
-              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-protected
-              ;;
-            release/v*)
-              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH" --allow-release
-              ;;
-            *)
-              uv run python -m banking_fti.governance.cli validate-branch --branch "$HEAD_BRANCH"
-              ;;
-          esac
+        run: bash .github/scripts/validate_branch.sh "$HEAD_BRANCH"
 
       - name: Run quality checks and offline pytest
         run: make check
@@ -107,77 +69,14 @@ jobs:
       contents: read
       pull-requests: write
     steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-
-      - name: Install uv
-        uses: astral-sh/setup-uv@v4
-        with:
-          enable-cache: true
-
-      - name: Sync dev dependencies
-        run: uv sync --extra dev
+      - uses: ./.github/actions/setup-repo-uv
 
       - name: Idempotently open or update feature -> develop PR (auto-merge disabled)
         uses: actions/github-script@v7
         with:
           script: |
-            const { execFileSync } = require("node:child_process");
-            const { owner, repo } = context.repo;
-            const featureBranch = context.ref.replace("refs/heads/", "");
-
-            execFileSync("git", ["fetch", "origin", "develop:refs/remotes/origin/develop"], { stdio: "inherit" });
-            const { data: openPrs } = await github.rest.pulls.list({
-              owner,
-              repo,
-              state: "open",
-              head: `${owner}:${featureBranch}`,
-              base: "develop",
-            });
-
-            const planJson = execFileSync(
-              "uv",
-              [
-                "run",
-                "python",
-                "-m",
-                "banking_fti.governance.cli",
-                "plan-promotion",
-                "--stage",
-                "feature-to-develop",
-                "--feature-branch",
-                featureBranch,
-                "--commit-range",
-                "origin/develop..HEAD",
-                "--open-prs-json",
-                JSON.stringify(openPrs),
-              ],
-              { encoding: "utf8" },
-            );
-            const plan = JSON.parse(planJson);
-
-            if (plan.action === "noop") {
-              core.info(plan.body || `No PR update needed for ${featureBranch} -> develop.`);
-              return;
-            }
-
-            if (plan.action === "create") {
-              await github.rest.pulls.create({
-                owner,
-                repo,
-                title: plan.title,
-                body: plan.body,
-                head: plan.head,
-                base: plan.base,
-              });
-            } else if (plan.action === "update") {
-              await github.rest.pulls.update({
-                owner,
-                repo,
-                pull_number: plan.existing_pr_number,
-                title: plan.title,
-                body: plan.body,
-              });
-            }
+            const { runStagePromotion } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/promote_stage.cjs`);
+            await runStagePromotion({ github, core, context, stage: "feature-to-develop" });
