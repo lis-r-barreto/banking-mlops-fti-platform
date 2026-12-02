@@ -71,6 +71,7 @@ def test_feature_pipeline_cli_runs_backfill_and_incremental_drift_into_feast(
 def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
     required_files = [
         _REPO_ROOT / ".dockerignore",
+        _REPO_ROOT / "docker" / "Dockerfile.airflow",
         _REPO_ROOT / "docker" / "Dockerfile.feature",
         _REPO_ROOT / "docker" / "Dockerfile.serve",
         _REPO_ROOT / "docker" / "Dockerfile.train",
@@ -87,6 +88,11 @@ def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
     ]
     for path in removed_dockerfiles:
         assert not path.exists(), f"Auxiliary Dockerfile should be removed: {path}"
+
+    airflow_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.airflow").read_text(encoding="utf-8")
+    assert "apache/airflow:2.11.2" in airflow_dockerfile
+    assert "--extra feature --extra train --extra serve" in airflow_dockerfile
+    assert "banking_fti.orchestration" not in airflow_dockerfile
 
     feature_dockerfile = (_REPO_ROOT / "docker" / "Dockerfile.feature").read_text(encoding="utf-8")
     assert "--extra feature" in feature_dockerfile
@@ -123,13 +129,19 @@ def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
     assert "model_artifacts" in compose["volumes"]
     assert "mlflow_data" in compose["volumes"]
     assert "prediction_artifacts" in compose["volumes"]
+    assert "airflow_postgres_data" in compose["volumes"]
+    assert "airflow_logs" in compose["volumes"]
+    assert "airflow_plugins" in compose["volumes"]
 
     services = compose["services"]
     assert set(services.keys()) == {
+        "airflow",
+        "airflow-postgres",
         "feature",
         "mlflow",
-        "train",
         "serve-batch",
+        "static-serve",
+        "train",
     }
 
     for svc_name in ("feature", "train", "serve-batch"):
@@ -177,6 +189,36 @@ def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
     assert serve_batch_svc["environment"]["MLFLOW_UI_URL"] == "http://localhost:5000"
     assert serve_batch_svc["environment"]["MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT"] == "true"
 
+    airflow_svc = services["airflow"]
+    assert airflow_svc["build"]["context"] == "."
+    assert airflow_svc["build"]["dockerfile"] == "docker/Dockerfile.airflow"
+    assert airflow_svc["image"] == "banking-fti-airflow:local"
+    assert airflow_svc["depends_on"]["airflow-postgres"]["condition"] == "service_healthy"
+    assert airflow_svc["environment"]["AIRFLOW__CORE__EXECUTOR"] == "LocalExecutor"
+    assert "airflow-postgres:5432" in str(
+        airflow_svc["environment"]["AIRFLOW__DATABASE__SQL_ALCHEMY_CONN"]
+    )
+    assert airflow_svc["environment"]["AIRFLOW__CORE__DAGS_FOLDER"] == "/opt/airflow/dags"
+    assert "8080:8080" in airflow_svc["ports"]
+    assert airflow_svc["command"] == ["standalone"]
+    assert "./dags:/opt/airflow/dags" in airflow_svc["volumes"]
+    assert "airflow_logs:/opt/airflow/logs" in airflow_svc["volumes"]
+    assert "airflow_plugins:/opt/airflow/plugins" in airflow_svc["volumes"]
+    assert "prediction_artifacts:/opt/banking-fti/artifacts/predictions" in airflow_svc["volumes"]
+    airflow_env = airflow_svc.get("environment", {})
+    airflow_env_keys = (
+        list(airflow_env.keys()) if isinstance(airflow_env, dict) else list(airflow_env)
+    )
+    for key in airflow_env_keys:
+        assert not any(str(key).startswith(prefix) for prefix in _CLOUD_SECRET_PREFIXES)
+
+    static_serve_svc = services["static-serve"]
+    assert static_serve_svc["image"].startswith("nginx:")
+    assert "8081:80" in static_serve_svc["ports"]
+    assert (
+        "prediction_artifacts:/usr/share/nginx/html/predictions:ro" in static_serve_svc["volumes"]
+    )
+
     makefile_text = (_REPO_ROOT / "Makefile").read_text(encoding="utf-8")
     for target in (
         "fetch-data:",
@@ -187,6 +229,7 @@ def test_stage1_dockerfiles_and_compose_wire_lean_fti_stack() -> None:
         "train:",
         "serve-batch:",
         "mlflow:",
+        "airflow:",
     ):
         assert target in makefile_text
 
