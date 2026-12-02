@@ -116,11 +116,22 @@ services:
     depends_on:
       airflow-postgres:
         condition: service_healthy
+      mlflow:
+        condition: service_healthy
     environment:
       <<: *feast-env
-      FEAST_REPO_PATH: /opt/banking-fti/feature_repo
-      FEAST_DATA_DIR: /opt/banking-fti/feature_repo/data
-      RAW_DATA_DIR: /opt/banking-fti/data/raw
+      FEAST_REPO_PATH: /home/airflow/banking-fti/feature_repo
+      FEAST_DATA_DIR: /home/airflow/banking-fti/feature_repo/data
+      RAW_DATA_DIR: /home/airflow/banking-fti/data/raw
+      MODEL_ARTIFACT_DIR: /home/airflow/banking-fti/artifacts/models
+      PREDICTION_OUTPUT_DIR: /home/airflow/banking-fti/artifacts/predictions/credit_risk_batch
+      BANKING_FTI_PYTHON: /home/airflow/banking-fti/.venv/bin/python
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:5000
+      MLFLOW_EXPERIMENT_NAME: banking_fti
+      MLFLOW_ENVIRONMENT: local
+      MLFLOW_DISABLE_AGENT_HINT: "1"
+      MLFLOW_SUPPRESS_PRINTING_URL_TO_STDOUT: "true"
       AIRFLOW__CORE__EXECUTOR: LocalExecutor
       AIRFLOW__CORE__LOAD_EXAMPLES: "false"
       AIRFLOW__CORE__DAGS_FOLDER: /opt/airflow/dags
@@ -134,10 +145,10 @@ services:
       - ./dags:/opt/airflow/dags
       - airflow_logs:/opt/airflow/logs
       - airflow_plugins:/opt/airflow/plugins
-      - ./feature_repo:/opt/banking-fti/feature_repo
-      - ./data/raw:/opt/banking-fti/data/raw
-      - model_artifacts:/opt/banking-fti/artifacts/models
-      - prediction_artifacts:/opt/banking-fti/artifacts/predictions
+      - feast_data:/home/airflow/banking-fti/feature_repo/data
+      - ./data/raw:/home/airflow/banking-fti/data/raw:ro
+      - model_artifacts:/home/airflow/banking-fti/artifacts/models
+      - prediction_artifacts:/home/airflow/banking-fti/artifacts/predictions
     command: ["standalone"]
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health', timeout=2)"]

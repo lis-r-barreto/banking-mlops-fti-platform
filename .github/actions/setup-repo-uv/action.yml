@@ -1,0 +1,18 @@
+name: Setup uv Environment
+description: Install uv with cache and sync project dependencies.
+inputs:
+  extras:
+    description: Extra dependency groups to pass to uv sync (e.g. "--extra dev")
+    required: false
+    default: "--extra dev"
+runs:
+  using: composite
+  steps:
+    - name: Install uv
+      uses: astral-sh/setup-uv@v4
+      with:
+        enable-cache: true
+
+    - name: Sync dependencies
+      shell: bash
+      run: uv sync ${{ inputs.extras }}
