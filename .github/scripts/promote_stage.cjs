@@ -1,7 +1,7 @@
 "use strict";
 
-const { execFileSync } = require("node:child_process");
 const { applyPrPlan } = require("./apply_pr_plan.cjs");
+const { fetchOrigin, runPlanPromotion } = require("./governance_cli.cjs");
 
 /**
  * Plan and idempotently apply a single-stage GitFlow PR promotion.
@@ -17,7 +17,7 @@ async function runStagePromotion({ github, core, context, stage }) {
   let noopMessage;
 
   if (stage === "feature-to-develop") {
-    execFileSync("git", ["fetch", "origin", "develop:refs/remotes/origin/develop"], { stdio: "inherit" });
+    fetchOrigin(["develop:refs/remotes/origin/develop"]);
     head = branch;
     base = "develop";
     extraArgs = ["--feature-branch", branch, "--commit-range", "origin/develop..HEAD"];
@@ -28,7 +28,7 @@ async function runStagePromotion({ github, core, context, stage }) {
     extraArgs = ["--release-branch", branch];
     noopMessage = `No PR update needed for ${branch} -> main.`;
   } else if (stage === "main-to-develop") {
-    execFileSync("git", ["fetch", "origin", "develop:refs/remotes/origin/develop"], { stdio: "inherit" });
+    fetchOrigin(["develop:refs/remotes/origin/develop"]);
     head = "main";
     base = "develop";
     extraArgs = ["--commit-range", "origin/develop..HEAD"];
@@ -45,31 +45,8 @@ async function runStagePromotion({ github, core, context, stage }) {
     base,
   });
 
-  const planJson = execFileSync(
-    "uv",
-    [
-      "run",
-      "python",
-      "-m",
-      "banking_fti.governance.cli",
-      "plan-promotion",
-      "--stage",
-      stage,
-      ...extraArgs,
-      "--open-prs-json",
-      JSON.stringify(openPrs),
-    ],
-    { encoding: "utf8" },
-  );
-
-  await applyPrPlan({
-    github,
-    core,
-    owner,
-    repo,
-    plan: JSON.parse(planJson),
-    noopMessage,
-  });
+  const plan = runPlanPromotion(stage, extraArgs, openPrs);
+  await applyPrPlan({ github, core, owner, repo, plan, noopMessage });
 }
 
 module.exports = { runStagePromotion };

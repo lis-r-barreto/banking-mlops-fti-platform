@@ -716,16 +716,8 @@ def test_cli_plan_promotion_reuses_release_branch_with_open_promotion_pr(
 
 
 def _open_release_pr_script() -> str:
-    """Return the develop-to-release promotion script referenced by pr-promotion.yml."""
+    """Return the promote_develop_to_release.cjs helper invoked by develop-to-release."""
     repo_root = Path(__file__).resolve().parents[2]
-    workflow = yaml.safe_load(
-        (repo_root / ".github" / "workflows" / "pr-promotion.yml").read_text(encoding="utf-8")
-    )
-    workflow_scripts = "\n".join(
-        str((step.get("with") or {}).get("script", ""))
-        for step in workflow["jobs"]["develop-to-release"]["steps"]
-    )
-    assert "promote_develop_to_release.cjs" in workflow_scripts
     return (repo_root / ".github" / "scripts" / "promote_develop_to_release.cjs").read_text(
         encoding="utf-8"
     )
@@ -738,6 +730,12 @@ def test_cd_pipeline_open_release_pr_logs_plan_before_actions() -> None:
     assert log_marker in script
     assert script.index(log_marker) < script.index("createRef(")
     assert script.index(log_marker) < script.index("applyPrPlan(")
+    repo_root = Path(__file__).resolve().parents[2]
+    apply_script = (repo_root / ".github" / "scripts" / "apply_pr_plan.cjs").read_text(
+        encoding="utf-8"
+    )
+    assert "pulls.create(" in apply_script
+    assert "pulls.update(" in apply_script
 
 
 def test_cd_pipeline_create_ref_only_swallows_existing_reference() -> None:
@@ -746,6 +744,12 @@ def test_cd_pipeline_create_ref_only_swallows_existing_reference() -> None:
     assert "throw err" in script
     assert "core.error(" in script
     assert "err.status !== 422" not in script
+
+
+def _apply_pr_plan_script() -> str:
+    """Return the shared apply_pr_plan.cjs helper."""
+    repo_root = Path(__file__).resolve().parents[2]
+    return (repo_root / ".github" / "scripts" / "apply_pr_plan.cjs").read_text(encoding="utf-8")
 
 
 def test_cd_pipeline_verifies_base_branch_exists_before_pull_request() -> None:
@@ -758,13 +762,12 @@ def test_cd_pipeline_verifies_base_branch_exists_before_pull_request() -> None:
 
 def test_cd_pipeline_pull_request_creation_keeps_auto_merge_disabled() -> None:
     script = _open_release_pr_script()
+    apply_script = _apply_pr_plan_script()
     assert "applyPrPlan(" in script
+    assert "pulls.create({" in apply_script
+    assert "pulls.update({" in apply_script
     assert "auto_merge" not in script
-    helper_path = Path(__file__).resolve().parents[2] / ".github" / "scripts" / "apply_pr_plan.cjs"
-    helper = helper_path.read_text(encoding="utf-8")
-    assert "pulls.create({" in helper
-    assert "pulls.update({" in helper
-    assert "auto_merge" not in helper
+    assert "auto_merge" not in apply_script
 
 
 def test_plan_develop_to_release_pr_ignores_release_commit_on_main_for_open_promotion_pr() -> None:

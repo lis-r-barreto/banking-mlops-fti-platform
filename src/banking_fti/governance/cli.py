@@ -18,6 +18,7 @@ from banking_fti.governance.gitflow import (
     plan_feature_to_develop_pr,
     plan_main_to_develop_pr,
     plan_release_to_main_pr,
+    resolve_active_release_branch,
     validate_branch_name,
     validate_commit_messages,
 )
@@ -117,8 +118,13 @@ def _run_plan_promotion(args: argparse.Namespace) -> int:
                 raise ValueError("--merged-release-branches-json must decode to a JSON array.")
             merged_releases = [str(item) for item in merged_releases_raw]
             latest_tag = args.latest_tag or None
+            release_commit_range = args.release_commit_range
+            if not release_commit_range and args.release_remote:
+                active_release = resolve_active_release_branch(existing_releases, merged_releases)
+                if active_release:
+                    release_commit_range = f"{args.release_remote}/{active_release}..HEAD"
             commits_since_release = (
-                _read_git_commits(args.release_commit_range) if args.release_commit_range else None
+                _read_git_commits(release_commit_range) if release_commit_range else None
             )
             main_commits = (
                 _read_git_commits(args.main_commit_range) if args.main_commit_range else ()
@@ -199,6 +205,7 @@ def _build_parser() -> argparse.ArgumentParser:
     promo_parser.add_argument("--latest-tag", default="")
     promo_parser.add_argument("--commit-range", default=None)
     promo_parser.add_argument("--release-commit-range", default=None)
+    promo_parser.add_argument("--release-remote", default=None)
     promo_parser.add_argument("--main-commit-range", default=None)
     promo_parser.add_argument("--message", action="append", default=[])
     promo_parser.add_argument("--existing-release-branches-json", default="[]")

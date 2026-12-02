@@ -58,24 +58,17 @@ jobs:
             await runStagePromotion({ github, core, context, stage: "release-to-main" });
 
   main-to-develop:
-    name: "Tag Release & Open Back-Merge PR: main -> develop (manual merge)"
+    name: "Open Back-Merge PR: main -> develop (manual merge)"
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     permissions:
-      contents: write
+      contents: read
       pull-requests: write
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
       - uses: ./.github/actions/setup-repo-uv
-
-      - name: Create SemVer release tag and GitHub Release on main
-        uses: actions/github-script@v7
-        with:
-          script: |
-            const { tagMainRelease } = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/tag_release.cjs`);
-            await tagMainRelease({ github, core, context });
 
       - name: Idempotently open or update main -> develop back-merge PR
         uses: actions/github-script@v7
