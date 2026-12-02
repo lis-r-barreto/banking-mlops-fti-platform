@@ -25,6 +25,9 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-repo-uv
 
       - name: Compute SemVer and open or update develop -> release PR (auto-merge disabled)
@@ -42,6 +45,9 @@ jobs:
       contents: read
       pull-requests: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-repo-uv
 
       - name: Idempotently open or update release -> main PR (auto-merge disabled)
@@ -59,6 +65,9 @@ jobs:
       contents: write
       pull-requests: write
     steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
       - uses: ./.github/actions/setup-repo-uv
 
       - name: Create SemVer release tag and GitHub Release on main

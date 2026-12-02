@@ -89,6 +89,24 @@ def test_active_workflows_do_not_train_deploy_or_rollback() -> None:
             assert token not in raw, f"{name} contains forbidden token {token!r}"
 
 
+def test_local_composite_action_is_preceded_by_checkout() -> None:
+    for name in sorted(_ACTIVE_WORKFLOWS):
+        workflow = _load_workflow(name)
+        for job_name, job in workflow["jobs"].items():
+            uses_list = [str(step.get("uses", "")) for step in job["steps"]]
+            if any(u.startswith("./.github/actions/") for u in uses_list):
+                checkout_idx = next(
+                    (i for i, u in enumerate(uses_list) if u.startswith("actions/checkout@")),
+                    None,
+                )
+                local_idx = next(
+                    i for i, u in enumerate(uses_list) if u.startswith("./.github/actions/")
+                )
+                assert checkout_idx is not None and checkout_idx < local_idx, (
+                    f"{name}:{job_name} must run actions/checkout before local composite action"
+                )
+
+
 def test_ci_workflow_is_the_quality_gate() -> None:
     workflow = _load_workflow("ci.yml")
     on_block = _workflow_on(workflow)
