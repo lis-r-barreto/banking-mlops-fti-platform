@@ -11,14 +11,18 @@ ENV UV_LINK_MODE=copy \
     PATH="/home/airflow/banking-fti/.venv/bin:/usr/local/airflow/.venv/bin:$PATH"
 
 COPY --chown=airflow:0 pyproject.toml uv.lock README.md ./
-COPY --chown=airflow:0 src ./src
-COPY --chown=airflow:0 feature_repo ./feature_repo
 
 RUN mkdir -p /home/airflow/banking-fti/data \
     /home/airflow/banking-fti/feature_repo/data \
     /home/airflow/banking-fti/artifacts/models \
     /home/airflow/banking-fti/artifacts/predictions && \
-    uv sync --frozen --no-dev --extra feature --extra train --extra serve && \
+    uv sync --frozen --no-dev --no-install-project --extra feature --extra train --extra serve
+
+COPY --chown=airflow:0 src ./src
+COPY --chown=airflow:0 feature_repo ./feature_repo
+COPY --chown=airflow:0 configs ./configs
+
+RUN uv sync --frozen --no-dev --no-editable --extra feature --extra train --extra serve && \
     ln -sf /home/airflow/banking-fti/.venv/lib/python3.12/site-packages/scikit_learn.libs/libgomp-*.so.* \
     /home/airflow/banking-fti/.venv/lib/libgomp.so.1
 

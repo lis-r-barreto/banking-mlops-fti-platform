@@ -77,7 +77,7 @@ feature_ingest_dag = DAG(
 
 ingest_features_task = ExternalPythonOperator(
     task_id="ingest_features",
-    python=os.environ.get("BANKING_FTI_PYTHON", "/opt/banking-fti/.venv/bin/python"),
+    python=os.environ.get("BANKING_FTI_PYTHON", "/home/airflow/banking-fti/.venv/bin/python"),
     python_callable=_ingest_features,
     op_kwargs={"params": "{{ params }}", "run_id": "{{ run_id }}"},
     dag=feature_ingest_dag,
