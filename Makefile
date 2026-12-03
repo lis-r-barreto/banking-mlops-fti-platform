@@ -33,10 +33,10 @@ feast-ui:
 	uv run --with grpcio --with grpcio-health-checking --with grpcio-reflection feast -c feature_repo ui --port 8889
 
 train:
-	docker compose up --build train
+	docker compose --profile batch up --build train
 
 serve-batch:
-	docker compose up --build serve-batch
+	docker compose --profile batch up --build serve-batch
 
 mlflow:
 	docker compose up -d mlflow

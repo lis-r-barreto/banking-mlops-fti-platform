@@ -74,7 +74,7 @@ model_rollback_dag = DAG(
 
 rollback_task = ExternalPythonOperator(
     task_id="rollback",
-    python=os.environ.get("BANKING_FTI_PYTHON", "/opt/banking-fti/.venv/bin/python"),
+    python=os.environ.get("BANKING_FTI_PYTHON", "/home/airflow/banking-fti/.venv/bin/python"),
     python_callable=_run_rollback,
     op_kwargs={"params": "{{ params }}", "run_id": "{{ run_id }}"},
     dag=model_rollback_dag,

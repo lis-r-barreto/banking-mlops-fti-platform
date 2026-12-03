@@ -34,6 +34,8 @@ services:
       start_period: 15s
 
   feature:
+    profiles:
+      - batch
     build:
       context: .
       dockerfile: docker/Dockerfile.feature
@@ -45,6 +47,8 @@ services:
       - feast_data:/app/feature_repo/data
 
   train:
+    profiles:
+      - batch
     build:
       context: .
       dockerfile: docker/Dockerfile.train
@@ -70,6 +74,8 @@ services:
       - model_artifacts:/app/artifacts/models
 
   serve-batch:
+    profiles:
+      - batch
     build:
       context: .
       dockerfile: docker/Dockerfile.serve

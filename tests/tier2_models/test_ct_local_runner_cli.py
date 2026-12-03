@@ -287,3 +287,46 @@ def test_ct_run_cli_main_rollback_failed_status_returns_exit_code_one(
     assert cli_module.main(["rollback"]) == 1
     printed = json.loads(capsys.readouterr().out)
     assert printed["status"] == "failed"
+
+
+def test_compose_ct_run_respects_container_env_paths(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo_dir = tmp_path / "feature_repo"
+    data_dir = tmp_path / "feast_data"
+    raw_dir = tmp_path / "raw_data"
+    artifact_dir = tmp_path / "models"
+    pred_dir = tmp_path / "predictions"
+
+    monkeypatch.setenv("FEAST_REPO_PATH", str(repo_dir))
+    monkeypatch.setenv("FEAST_DATA_DIR", str(data_dir))
+    monkeypatch.setenv("RAW_DATA_DIR", str(raw_dir))
+    monkeypatch.setenv("MODEL_ARTIFACT_DIR", str(artifact_dir))
+    monkeypatch.setenv("PREDICTION_OUTPUT_DIR", str(pred_dir))
+    monkeypatch.setenv("MLFLOW_TRACKING_URI", f"sqlite:///{tmp_path / 'mlflow.db'}")
+
+    captured: dict[str, object] = {}
+
+    class _SpyFeastStore:
+        def __init__(self, repo_path: str | Path, data_dir: str | Path | None = None) -> None:
+            captured["repo_path"] = Path(repo_path)
+            captured["data_dir"] = Path(data_dir) if data_dir is not None else None
+
+    class _SpyTrainingPipeline:
+        def __init__(self, **kwargs: object) -> None:
+            captured["artifact_dir"] = kwargs["artifact_dir"]
+
+    class _SpyCTRun:
+        def __init__(self, **kwargs: object) -> None:
+            captured["published_dir"] = kwargs["published_dir"]
+
+    monkeypatch.setattr(cli_module, "FeastFeatureStore", _SpyFeastStore)
+    monkeypatch.setattr(cli_module, "TrainingPipeline", _SpyTrainingPipeline)
+    monkeypatch.setattr(cli_module, "CTRun", _SpyCTRun)
+
+    cli_module.compose_ct_run()
+    assert captured["repo_path"] == repo_dir
+    assert captured["data_dir"] == data_dir
+    assert captured["artifact_dir"] == artifact_dir
+    assert Path(str(captured["published_dir"])) == pred_dir

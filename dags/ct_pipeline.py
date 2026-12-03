@@ -85,7 +85,7 @@ ct_pipeline_dag = DAG(
 
 run_ct_task = ExternalPythonOperator(
     task_id="run_ct",
-    python=os.environ.get("BANKING_FTI_PYTHON", "/opt/banking-fti/.venv/bin/python"),
+    python=os.environ.get("BANKING_FTI_PYTHON", "/home/airflow/banking-fti/.venv/bin/python"),
     python_callable=_run_ct,
     op_kwargs={"params": "{{ params }}", "run_id": "{{ run_id }}"},
     dag=ct_pipeline_dag,

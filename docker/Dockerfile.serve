@@ -14,10 +14,12 @@ ENV UV_LINK_MODE=copy \
     PYTHONUNBUFFERED=1
 
 COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project --extra feature --extra serve
+
 COPY src ./src
 COPY feature_repo ./feature_repo
 COPY configs ./configs
 
-RUN uv sync --frozen --no-dev --extra feature --extra serve
+RUN uv sync --frozen --no-dev --no-editable --extra feature --extra serve
 
 CMD ["python", "-m", "banking_fti.inference.batch.credit_risk_scorer", "--config", "/app/configs/credit_risk.yaml", "--repo-path", "/app/feature_repo", "--data-dir", "/app/feature_repo/data", "--output-dir", "/app/artifacts/predictions/credit_risk_batch"]

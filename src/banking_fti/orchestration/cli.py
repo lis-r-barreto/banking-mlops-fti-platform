@@ -75,18 +75,36 @@ def compose_ct_run(
     published_dir: str | Path | None = None,
     clock: Callable[[], datetime] | None = None,
     summary_store: RunSummaryStore | None = None,
-    repo_path: str | Path = "feature_repo",
+    repo_path: str | Path | None = None,
     data_dir: str | Path | None = None,
-    data_source: str = "auto",
+    data_source: str | None = None,
     raw_dir: str | Path | None = None,
     num_customers: int = 120,
     backfill_days: int = 90,
     seed: int = 42,
 ) -> CTRun:
     """Wire local Feast, local MLflow and local artifact dirs into one CTRun instance."""
+    resolved_repo_path = (
+        repo_path
+        if repo_path is not None
+        else (os.environ.get("FEAST_REPO_PATH") or "feature_repo")
+    )
+    resolved_data_dir = (
+        data_dir if data_dir is not None else (os.environ.get("FEAST_DATA_DIR") or None)
+    )
+    resolved_raw_dir = (
+        raw_dir if raw_dir is not None else (os.environ.get("RAW_DATA_DIR") or "data/raw")
+    )
+    resolved_artifact_dir = Path(os.environ.get("MODEL_ARTIFACT_DIR") or "artifacts/models")
+    resolved_published_dir = (
+        published_dir
+        if published_dir is not None
+        else (os.environ.get("PREDICTION_OUTPUT_DIR") or None)
+    )
+
     resolved_store = feature_store
     if resolved_store is None:
-        resolved_store = FeastFeatureStore(repo_path=repo_path, data_dir=data_dir)
+        resolved_store = FeastFeatureStore(repo_path=resolved_repo_path, data_dir=resolved_data_dir)
 
     resolved_registry = model_registry
     if resolved_registry is None:
@@ -105,7 +123,7 @@ def compose_ct_run(
             feature_store=resolved_store,
             model_registry=resolved_registry,
             model_name=model_name,
-            artifact_dir=Path("artifacts/models"),
+            artifact_dir=resolved_artifact_dir,
             compute_backend=compute_backend,
             executor=executor,
             cloud_metadata={
@@ -115,13 +133,18 @@ def compose_ct_run(
             },
         )
 
-    resolved_source = data_source if data_source in _VALID_DATA_SOURCES else "auto"
+    raw_data_source = (
+        data_source
+        if data_source is not None
+        else (os.environ.get("FEATURE_DATA_SOURCE") or "auto")
+    )
+    resolved_source = raw_data_source if raw_data_source in _VALID_DATA_SOURCES else "auto"
     resolved_batch_source = batch_source
     if resolved_batch_source is None:
         resolved_batch_source = _build_local_batch_source(
             feature_store=resolved_store,
             data_source=resolved_source,
-            raw_dir=raw_dir,
+            raw_dir=resolved_raw_dir,
             num_customers=num_customers,
             backfill_days=backfill_days,
             seed=seed,
@@ -135,7 +158,7 @@ def compose_ct_run(
         feature_store=resolved_store,
         inference_scorer=inference_scorer,
         batch_config=batch_config,
-        published_dir=published_dir,
+        published_dir=resolved_published_dir,
         clock=clock,
         summary_store=summary_store or InMemoryRunSummaryStore(),
     )

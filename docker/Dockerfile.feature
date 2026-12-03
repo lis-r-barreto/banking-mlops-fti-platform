@@ -10,9 +10,11 @@ ENV UV_LINK_MODE=copy \
     PYTHONUNBUFFERED=1
 
 COPY pyproject.toml uv.lock README.md ./
+RUN uv sync --frozen --no-dev --no-install-project --extra feature
+
 COPY src ./src
 COPY feature_repo ./feature_repo
 
-RUN uv sync --frozen --no-dev --extra feature
+RUN uv sync --frozen --no-dev --no-editable --extra feature
 
 CMD ["sh", "-c", "feast -c /app/feature_repo apply && python -m banking_fti.features.pipeline --repo-path /app/feature_repo --data-dir /app/feature_repo/data"]
